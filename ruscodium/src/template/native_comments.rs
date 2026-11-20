@@ -539,7 +539,9 @@ fn normalize_blocks(text: &str) -> String {
         line_start: usize,
         original_indent: usize,
         output_indent: usize,
+        in_quote: bool,
     }
+    let mut quote_depth = 0usize;
     let mut lists: Vec<List> = Vec::new();
     let mut items: Vec<Item> = Vec::new();
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
@@ -687,6 +689,7 @@ fn normalize_blocks(text: &str) -> String {
                         line_start,
                         original_indent,
                         output_indent: list.indent + list.width,
+                        in_quote: quote_depth > 0,
                     });
                     let indent = if nested_on_line {
                         String::new()
@@ -702,6 +705,7 @@ fn normalize_blocks(text: &str) -> String {
                 }
             }
             Event::Start(Tag::BlockQuote(_)) if !lists.is_empty() => {
+                quote_depth += 1;
                 let start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
                 if start > 0
                     && text[start..range.start].trim().is_empty()
@@ -709,6 +713,10 @@ fn normalize_blocks(text: &str) -> String {
                 {
                     edits.push((start..start, "\n".into()));
                 }
+            }
+            Event::Start(Tag::BlockQuote(_)) => quote_depth += 1,
+            Event::End(pulldown_cmark::TagEnd::BlockQuote(_)) => {
+                quote_depth = quote_depth.saturating_sub(1)
             }
             _ => {}
         }
@@ -722,6 +730,10 @@ fn normalize_blocks(text: &str) -> String {
                 .filter(|x| x.line_start < at && at < x.range.end)
                 .max_by_key(|x| x.range.start)
             {
+                if item.in_quote {
+                    at += line.len();
+                    continue;
+                }
                 let count = line
                     .bytes()
                     .take_while(|b| *b == b' ' || *b == b'\t')
@@ -1271,6 +1283,32 @@ fn normalize_misc(text: &str) -> String {
     apply_edits(text, edits)
 }
 fn normalize_quotes(text: &str) -> String {
+    // Group contiguous quote markers with item widths in lexical container order.
+    #[derive(Clone)]
+    enum Frame {
+        Quote(std::ops::Range<usize>),
+        Item(std::ops::Range<usize>, usize),
+    }
+    let mut frames = Vec::new();
+    let mut quote_stack = 0usize;
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::BlockQuote(_)) => {
+                quote_stack += 1;
+                frames.push(Frame::Quote(range));
+            }
+            Event::End(pulldown_cmark::TagEnd::BlockQuote(_)) => {
+                quote_stack = quote_stack.saturating_sub(1)
+            }
+            Event::Start(Tag::Item) if quote_stack > 0 => {
+                let tail = &text[range.start..];
+                let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+                let width = if digits > 0 { digits + 2 } else { 2 };
+                frames.push(Frame::Item(range, width));
+            }
+            _ => {}
+        }
+    }
     let mut ranges = Vec::new();
     let mut code = Vec::new();
     let mut headings = Vec::new();
@@ -1316,6 +1354,59 @@ fn normalize_quotes(text: &str) -> String {
     let mut edits = Vec::new();
     for root in roots {
         let start = text[..root.start].rfind('\n').map_or(0, |n| n + 1);
+        if frames
+            .iter()
+            .any(|f| matches!(f, Frame::Item(r,_) if root.start <= r.start && r.end <= root.end))
+        {
+            let mut at = start;
+            for line in text[start..root.end].split_inclusive('\n') {
+                let end = at + line.len();
+                let mut prefix = String::new();
+                let mut quotes = 0usize;
+                for frame in &frames {
+                    let r = match frame {
+                        Frame::Quote(r) | Frame::Item(r, _) => r,
+                    };
+                    if r.start >= end || r.end <= at || r.start < root.start || r.end > root.end {
+                        continue;
+                    }
+                    match frame {
+                        Frame::Quote(_) => quotes += 1,
+                        Frame::Item(_, width) => {
+                            if quotes > 0 {
+                                prefix.push_str(&">".repeat(quotes));
+                                prefix.push(' ');
+                                quotes = 0;
+                            }
+                            if r.start >= at {
+                                break;
+                            } // Item marker remains on this line.
+                            prefix.push_str(&" ".repeat(*width));
+                        }
+                    }
+                }
+                if quotes > 0 {
+                    prefix.push_str(&">".repeat(quotes));
+                    prefix.push(' ');
+                }
+                let mut pos = line.len() - line.trim_start_matches([' ', '\t']).len();
+                while line.as_bytes().get(pos) == Some(&b'>') {
+                    pos += 1;
+                    while matches!(line.as_bytes().get(pos), Some(b' ' | b'\t')) {
+                        pos += 1;
+                    }
+                }
+                let blank = line[pos..].trim().is_empty();
+                if blank {
+                    prefix = prefix.trim_end().to_owned();
+                }
+                if text[at..at + pos] != prefix {
+                    edits.push((at..at + pos, prefix));
+                }
+                at = end;
+            }
+            continue;
+        }
         let mut lines = Vec::new();
         let mut at = start;
         for line in text[start..root.end].split_inclusive('\n') {
@@ -1627,6 +1718,14 @@ mod tests {
         assert_eq!(
             format("- a\n  > b\n  ```\n  c\n  ```\n- d").unwrap(),
             "- a\n\n  > b\n\n  ```\n  c\n  ```\n- d"
+        );
+        assert_eq!(
+            format("> 1. > Blockquote\ncontinued here.").unwrap(),
+            "> 1. > Blockquote\n>    > continued here."
+        );
+        assert_eq!(
+            format("   > > 1.  one\n>>\n>>     two").unwrap(),
+            ">> 1. one\n>>\n>>    two"
         );
         assert_eq!(format("- <div>\n- foo").unwrap(), "- \n\n  <div>\n\n- foo");
     }
