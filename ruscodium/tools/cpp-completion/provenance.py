@@ -7,8 +7,8 @@ RUST = ROOT / 'ruscodium'
 def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
 def identity():
     paths = [RUST / 'Cargo.toml', RUST / 'Cargo.lock']
-    for name in ('src', 'examples', 'tools/cpp-completion'):
-        paths.extend(p for p in (RUST/name).rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc')
+    for name in ('src', 'examples', 'tools/cpp-completion', 'tools/enum-errors-oracle', 'tools/cpp-generation-oracle', 'tools/reference-model', 'tools/frontend-adapter-oracle', 'tools/template-oracle'):
+        paths.extend(p for p in (RUST/name).rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc' and p.name not in ('evidence.json', 'file-order-proof.json'))
     paths.extend(p for p in (ROOT/'gluecodium/src/main/resources/templates').rglob('*') if p.is_file())
     paths.extend(p for p in (ROOT/'gluecodium/build/install/gluecodium/lib').glob('*.jar') if p.is_file())
     smoke=ROOT/'gluecodium/src/test/resources/smoke'

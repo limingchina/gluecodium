@@ -2,6 +2,7 @@
 """Run the complete C++ parity, formatter and strict/runtime consumer gates."""
 import argparse, json, os, subprocess
 from pathlib import Path
+from provenance import identity
 HERE=Path(__file__).resolve().parent
 def verify_coherence(smoke,functional,revision):
  for label,report in (('smoke',smoke),('functional',functional)):
@@ -17,12 +18,43 @@ def verify_coherence(smoke,functional,revision):
   raise ValueError('smoke and functional source identities differ')
  def binaries(report):return {Path(path).name:value for path,value in report['binaries_sha256'].items()}
  if binaries(smoke)!=binaries(functional):raise ValueError('smoke and functional binaries differ')
+def verify_aggregate(before,after,smoke,functional,markdown,m15,revision):
+ verify_coherence(smoke,functional,revision)
+ if before!=after or before!=smoke['source_identity_before']:
+  raise ValueError('source identity changed during aggregate run')
+ files=before['files_sha256']
+ for short in ('graph.rs','native_comments.rs'):
+  if markdown['native_source_sha256'][short]!=files['ruscodium/src/template/'+short]:
+   raise ValueError('Markdown source hash differs: '+short)
+ if markdown['spec_sha256']!=files['ruscodium/tools/cpp-completion/commonmark/spec-0.31.2.txt']:
+  raise ValueError('Markdown specification hash differs')
+ mixed_prefix='ruscodium/tools/cpp-completion/commonmark/mixed/'
+ expected_mixed={path[len(mixed_prefix):]:value for path,value in files.items() if path.startswith(mixed_prefix) and path.endswith('.md')}
+ if markdown['cases']!=652 or markdown['matches']!=652 or markdown['mismatches'] or markdown['mixed_cases']!=25 or markdown['mixed_matches']!=25 or markdown['mixed_mismatches'] or len(expected_mixed)!=25 or markdown['mixed_inputs_sha256']!=expected_mixed:
+  raise ValueError('Markdown input inventory or hashes differ')
+ jar_prefix='gluecodium/build/install/gluecodium/lib/'
+ expected_jars={path[len(jar_prefix):]:value for path,value in files.items() if path.startswith(jar_prefix) and path.endswith('.jar')}
+ if not expected_jars or markdown['jvm_jars_sha256']!=expected_jars or m15['jvm_libraries_sha256']!=expected_jars:
+  raise ValueError('JVM jar inventory or hashes differ')
+ for path,value in m15['source_sha256'].items():
+  if files[path]!=value:raise ValueError('M15 source hash differs: '+path)
+ template_prefix='gluecodium/src/main/resources/templates/'
+ templates={path[len(template_prefix):]:value for path,value in files.items() if path.startswith(template_prefix)}
+ if len(templates)!=315 or m15['template_sha256']!=templates:
+  raise ValueError('M15 template inventory or hashes differ')
+ if m15['git_head']!=revision:raise ValueError('M15 git revision differs')
+ expected_cases={'baseline':26,'names-values':26,'package':26,'throw-target':26,'owners':30,'no-output':18,'default':22,'custom':22}
+ if set(m15['cases'])!=set(expected_cases):raise ValueError('M15 case inventory differs')
+ for name,count in expected_cases.items():
+  case=m15['cases'][name]
+  if len(case['files'])!=count or case['consumer_compiled_and_ran']!=(name in ('baseline','owners','default','custom')):
+   raise ValueError('M15 files or consumers incomplete: '+name)
 def main():
  p=argparse.ArgumentParser(description=__doc__)
  for name in ('native','snapshot-inventory','lime-inventory','gtest-source','capture'):p.add_argument('--'+name,required=True,type=Path)
  p.add_argument('--revision',required=True);p.add_argument('--native-compiler',required=True);p.add_argument('--jobs',default='2');args=p.parse_args();capture=args.capture.resolve()
  if capture.exists() and any(capture.iterdir()):raise SystemExit('capture must be empty')
- capture.mkdir(parents=True,exist_ok=True);common=['--native',args.native.resolve(),'--snapshot-inventory',args.snapshot_inventory.resolve(),'--lime-inventory',args.lime_inventory.resolve(),'--revision',args.revision,'--native-compiler',args.native_compiler];statuses=[]
+ capture.mkdir(parents=True,exist_ok=True);aggregate_before=identity();common=['--native',args.native.resolve(),'--snapshot-inventory',args.snapshot_inventory.resolve(),'--lime-inventory',args.lime_inventory.resolve(),'--revision',args.revision,'--native-compiler',args.native_compiler];statuses=[]
  def call(label,argv):
   result=subprocess.run([str(x) for x in argv]);statuses.append((label,result.returncode))
  for name,program in [('smoke','run'),('functional','functional-check')]:call(name,[HERE/program,*common,'--capture',capture/name,'--report',capture/(name+'.json')])
@@ -47,6 +79,15 @@ def main():
   '--jvm-names',capture/'namerules-consumer-jvm/report.json','--native-names',capture/'namerules-consumer-native/report.json',
   '--jvm-names-generated',functional/'namerules/files','--native-names-generated',functional/'namerules/lime-files',
   '--report',capture/'consumer-parity.json'])
+ aggregate_after=identity();provenance={'source_identity_before':aggregate_before,'source_identity_after':aggregate_after,'source_identity_unchanged':aggregate_before==aggregate_after,'status':'failure'}
+ try:
+  smoke=json.loads((capture/'smoke.json').read_text());functional_report=json.loads((capture/'functional.json').read_text())
+  markdown=json.loads((capture/'markdown.json').read_text());m15=json.loads((capture/'m15.json').read_text())
+  verify_aggregate(aggregate_before,aggregate_after,smoke,functional_report,markdown,m15,args.revision)
+  provenance['status']='match';statuses.append(('aggregate-provenance',0))
+ except (OSError,ValueError,KeyError) as error:
+  provenance['diagnostic']=str(error);statuses.append(('aggregate-provenance',1))
+ (capture/'aggregate-provenance.json').write_text(json.dumps(provenance,indent=2)+'\n')
  print('Completion gate results:',', '.join(f'{name}={status}' for name,status in statuses),flush=True)
  # Strict commands intentionally fail for catalogued upstream diagnostics.
  # Only the independently checked parity result can accept these failures.
