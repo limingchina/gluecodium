@@ -238,7 +238,7 @@ pub(crate) fn format_with_diagnostics(
     for (range, value) in replacements.into_iter().rev() {
         rewritten.replace_range(range, &value);
     }
-    rewritten = normalize_block_boundaries(&rewritten);
+    rewritten = normalize_comment_gaps(&normalize_block_boundaries(&rewritten));
     let quote_code_tail = quote_code_end_content(&rewritten);
     rewritten = normalize_refdefs(&normalize_quotes(&normalize_misc(&normalize_loose_lists(
         &normalize_blocks(&rewritten),
@@ -347,6 +347,42 @@ fn normalize_block_boundaries(input: &str) -> String {
         }
     }
     rewritten
+}
+
+/// HTML comments are emitted without a trailing blank-line request; the
+/// following paragraph or list resumes on the next line.
+fn normalize_comment_gaps(text: &str) -> String {
+    let mut depth = 0usize;
+    let mut previous_comment = None;
+    let mut edits = Vec::new();
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    if matches!(tag, Tag::Paragraph | Tag::List(_)) {
+                        if let Some(end) = previous_comment {
+                            let start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+                            if end <= start && text[end..start].trim().is_empty() {
+                                edits.push((end..start, String::new()));
+                            }
+                        }
+                    }
+                    previous_comment = if matches!(tag, Tag::HtmlBlock)
+                        && text[range.clone()].trim_start().starts_with("<!--")
+                    {
+                        Some(range.end)
+                    } else {
+                        None
+                    };
+                }
+                depth += 1;
+            }
+            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::Rule if depth == 0 => previous_comment = None,
+            _ => {}
+        }
+    }
+    apply_edits(text, edits)
 }
 
 /// Keep quote markers and sibling blocks inside their containing list item.
@@ -1736,6 +1772,14 @@ mod tests {
         assert_eq!(
             format("<!-- hi -->abcdef\nnext").unwrap(),
             "<!-- hi -->abc-->\nnext"
+        );
+        assert_eq!(
+            format("text\n\n<!-- x -->\n\n- item").unwrap(),
+            "text\n\n<!-- x -->\n- item"
+        );
+        assert_eq!(
+            format("text\n\n<!-- x -->\n\n# heading").unwrap(),
+            "text\n\n<!-- x -->\n\n# heading"
         );
         assert_eq!(
             format("    chunk1\n      \n      chunk2").unwrap(),
