@@ -29,8 +29,9 @@ ruscodium/tools/cpp-completion/check \
   --revision "$(git rev-parse HEAD)" --native-compiler "$(rustc --version)"
 ```
 
-The driver also runs the pinned 652-example CommonMark formatter comparison
-and 25 additional mixed quote/list/code container probes, and
+The driver also runs the retained M15 enum-exception oracle, the pinned
+652-example CommonMark formatter comparison and 25 additional mixed
+quote/list/code container probes, and
 compiles all generated and upstream handwritten functional C++ and all ten
 upstream GTest sources. The pinned CommonMark specification attribution is in
 `commonmark/ATTRIBUTION.md`. Strict builds and compatibility builds are separate:
@@ -58,3 +59,8 @@ when comparing the JVM and native runs.
 Runtime verification strips inherited `GTEST_*` variables, requests an explicit
 `--gtest_filter=*`, compares `--gtest_list_tests` with the checked-in 216-case
 inventory, and verifies every case ran and completed without a skip.
+
+The aggregate check requires smoke and functional reports to use the same
+frozen clean source revision, source and JVM inputs, and pinned native binary
+hashes. It fails if those suites were captured from different revisions or if
+relevant source files changed during either run.

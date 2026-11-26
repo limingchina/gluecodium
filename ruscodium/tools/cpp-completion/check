@@ -1,8 +1,22 @@
 #!/usr/bin/env python3
 """Run the complete C++ parity, formatter and strict/runtime consumer gates."""
-import argparse, subprocess
+import argparse, json, os, subprocess
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
+def verify_coherence(smoke,functional,revision):
+ for label,report in (('smoke',smoke),('functional',functional)):
+  before=report['source_identity_before']
+  if not report['source_identity_unchanged'] or before!=report['source_identity_after']:
+   raise ValueError(label+' source identity changed')
+  if before['git_head']!=revision or report['native_revision']!=revision:
+   raise ValueError(label+' revision does not match frozen source')
+  relevant=('ruscodium/','gluecodium/src/main/resources/templates/','gluecodium/src/test/resources/smoke/','functional-tests/')
+  if any(line[3:].startswith(relevant) for line in before['git_status']):
+   raise ValueError(label+' relevant source tree is dirty')
+ if smoke['source_identity_before']!=functional['source_identity_before']:
+  raise ValueError('smoke and functional source identities differ')
+ def binaries(report):return {Path(path).name:value for path,value in report['binaries_sha256'].items()}
+ if binaries(smoke)!=binaries(functional):raise ValueError('smoke and functional binaries differ')
 def main():
  p=argparse.ArgumentParser(description=__doc__)
  for name in ('native','snapshot-inventory','lime-inventory','gtest-source','capture'):p.add_argument('--'+name,required=True,type=Path)
@@ -12,7 +26,14 @@ def main():
  def call(label,argv):
   result=subprocess.run([str(x) for x in argv]);statuses.append((label,result.returncode))
  for name,program in [('smoke','run'),('functional','functional-check')]:call(name,[HERE/program,*common,'--capture',capture/name,'--report',capture/(name+'.json')])
+ try:
+  smoke=json.loads((capture/'smoke.json').read_text());functional_report=json.loads((capture/'functional.json').read_text())
+  verify_coherence(smoke,functional_report,args.revision);statuses.append(('frozen-source-coherence',0))
+ except (OSError,ValueError,KeyError) as error:
+  print('frozen-source-coherence:',error,flush=True);statuses.append(('frozen-source-coherence',1))
  call('markdown',[HERE/'markdown-check','--capture',capture/'markdown','--report',capture/'markdown.json'])
+ env=dict(os.environ,M15_ORACLE_OUTPUT=str(capture/'m15'),M15_ORACLE_REPORT=str(capture/'m15.json'))
+ result=subprocess.run([str(HERE.parent/'enum-errors-oracle/check')],env=env);statuses.append(('m15',result.returncode))
  for label,output in [('jvm','files'),('native','lime-files')]:
   functional=capture/'functional';base=[HERE/'compile-functional.py','--inventory',functional/'inventory/functional-inventory.json','--generated',functional/'functional'/output,'--expected-inventory',functional/'functional/manifest.json','--gtest-source',args.gtest_source.resolve(),'--jobs',args.jobs,'--collect-errors']
   call('consumer-'+label+'-strict',[*base,'--output',capture/('consumer-'+label+'-strict'),'--label',label+'-strict'])
