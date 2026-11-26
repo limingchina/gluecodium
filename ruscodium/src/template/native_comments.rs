@@ -249,7 +249,7 @@ pub(crate) fn format_with_diagnostics(
     ));
     if let Some(tail) = quote_code_tail {
         let start = rewritten.rfind('\n').map_or(0, |n| n + 1);
-        rewritten.replace_range(start.., &format!("  {tail}"));
+        rewritten.replace_range(start.., &tail);
     }
     let diagnostics = missing
         .into_iter()
@@ -562,31 +562,65 @@ fn normalize_nested_quotes(text: &str) -> String {
 /// without its quote prefix. Preserve the parser's decoded code indentation.
 fn quote_code_end_content(text: &str) -> Option<String> {
     use pulldown_cmark::{CodeBlockKind, TagEnd};
-    let mut stack = Vec::new();
-    let mut candidate: Option<(std::ops::Range<usize>, String)> = None;
+    enum Frame {
+        Quote,
+        Item(usize),
+        Other,
+    }
+    let mut stack = Vec::<Frame>::new();
+    let mut candidate: Option<(std::ops::Range<usize>, String, usize)> = None;
     let mut result = None;
     for (event, range) in Parser::new(text).into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 if matches!(tag, Tag::CodeBlock(CodeBlockKind::Indented))
-                    && matches!(stack.last(), Some(TagEnd::BlockQuote(_)))
-                    && !stack.contains(&TagEnd::Item)
+                    && stack.iter().any(|f| matches!(f, Frame::Quote))
                 {
-                    candidate = Some((range, String::new()));
+                    let mut width = 0;
+                    let mut in_quote_run = false;
+                    for frame in &stack {
+                        match frame {
+                            Frame::Quote => {
+                                width += 1;
+                                in_quote_run = true;
+                            }
+                            Frame::Item(item_width) => {
+                                if in_quote_run {
+                                    width += 1;
+                                    in_quote_run = false;
+                                }
+                                width += item_width;
+                            }
+                            Frame::Other => {}
+                        }
+                    }
+                    if in_quote_run {
+                        width += 1;
+                    }
+                    candidate = Some((range.clone(), String::new(), width));
                 }
-                stack.push(tag.to_end());
+                let frame = match tag {
+                    Tag::BlockQuote(_) => Frame::Quote,
+                    Tag::Item => {
+                        let tail = &text[range.start..];
+                        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+                        Frame::Item(if digits > 0 { digits + 2 } else { 2 })
+                    }
+                    _ => Frame::Other,
+                };
+                stack.push(frame);
             }
             Event::Text(value) => {
-                if let Some((_, contents)) = candidate.as_mut() {
+                if let Some((_, contents, _)) = candidate.as_mut() {
                     contents.push_str(&value);
                 }
             }
             Event::End(tag) => {
                 if matches!(tag, TagEnd::CodeBlock) {
-                    if let Some((range, contents)) = candidate.take() {
+                    if let Some((range, contents, width)) = candidate.take() {
                         if range.end == text.len() {
                             if let Some(last) = contents.lines().last() {
-                                result = Some(last.to_owned());
+                                result = Some(format!("{}{last}", " ".repeat(width)));
                             }
                         }
                     }
@@ -1995,6 +2029,10 @@ mod tests {
         assert_eq!(
             format(">     foo\n>     bar\n\nnext").unwrap(),
             ">     foo\n>     bar\n\nnext"
+        );
+        assert_eq!(
+            format("> -     code\n>       more").unwrap(),
+            "> - \n>\n>       code\n    more"
         );
     }
 
