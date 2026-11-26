@@ -568,25 +568,38 @@ fn normalize_blocks(text: &str) -> String {
             _ => {}
         }
     }
-    let code_blocks: Vec<_> = Parser::new(text)
-        .into_offset_iter()
-        .filter_map(|(event, range)| match event {
-            Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Indented)) => {
-                let leading = text[range.clone()]
-                    .bytes()
-                    .take_while(|b| *b == b' ')
-                    .count();
-                Some((range, Some(leading)))
-            }
-            Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(_))) => {
-                Some((range, None))
-            }
-            _ => None,
-        })
-        .collect();
+    let mut code_blocks = Vec::new();
+    let mut indented: Option<(std::ops::Range<usize>, String)> = None;
     for (event, range) in Parser::new(text).into_offset_iter() {
         match event {
-            Event::Start(Tag::Paragraph) if lists.is_empty() => {
+            Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Indented)) => {
+                indented = Some((range, String::new()));
+            }
+            Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(_))) => {
+                code_blocks.push((range, None));
+            }
+            Event::Text(content) => {
+                if let Some((_, text)) = indented.as_mut() {
+                    text.push_str(&content);
+                }
+            }
+            Event::End(pulldown_cmark::TagEnd::CodeBlock) => {
+                if let Some((range, content)) = indented.take() {
+                    let leading = content
+                        .lines()
+                        .filter(|line| !line.trim().is_empty())
+                        .map(|line| line.bytes().take_while(|b| *b == b' ').count())
+                        .min()
+                        .unwrap_or(0);
+                    code_blocks.push((range, Some(leading)));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Paragraph) if lists.is_empty() && quote_depth == 0 => {
                 let start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
                 let mut line_start = start;
                 for line in text[start..range.end].split_inclusive('\n') {
@@ -988,6 +1001,7 @@ fn normalize_misc(text: &str) -> String {
     let mut protected = Vec::new();
     let mut indented_code = Vec::new();
     let mut quotes = Vec::new();
+    let mut quoted_items = Vec::new();
     let mut quote_depth = 0usize;
     let mut list_depth = 0usize;
     for (event, range) in Parser::new(text).into_offset_iter() {
@@ -996,6 +1010,7 @@ fn normalize_misc(text: &str) -> String {
             Event::End(pulldown_cmark::TagEnd::List(_)) => {
                 list_depth = list_depth.saturating_sub(1);
             }
+            Event::Start(Tag::Item) if quote_depth > 0 => quoted_items.push(range),
             Event::Start(Tag::BlockQuote(_)) => {
                 if quote_depth == 0 {
                     quotes.push(range);
@@ -1229,6 +1244,12 @@ fn normalize_misc(text: &str) -> String {
         }
     }
     for range in quotes {
+        if quoted_items
+            .iter()
+            .any(|item| range.start <= item.start && item.end <= range.end)
+        {
+            continue;
+        }
         let start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
         let mut at = start;
         for line in text[start..range.end].split_inclusive('\n') {
@@ -1433,7 +1454,7 @@ fn normalize_quotes(text: &str) -> String {
                     }
                 }
             }
-            if count == 0 {
+            if count == 0 && code_line {
                 pos = 0;
             }
             let blank = line[pos..].trim().is_empty();
@@ -1727,6 +1748,16 @@ mod tests {
             format("   > > 1.  one\n>>\n>>     two").unwrap(),
             ">> 1. one\n>>\n>>    two"
         );
+        assert_eq!(
+            format("> - alpha\n>   beta").unwrap(),
+            "> - alpha\n>   beta"
+        );
+        assert_eq!(
+            format("> - > alpha\nbeta").unwrap(),
+            "> - > alpha\n>   > beta"
+        );
+        assert_eq!(format("> foo\n    - bar").unwrap(), "> foo\n> - bar");
+        assert_eq!(format("- foo\n\n\t\tbar").unwrap(), "- foo\n\n      bar");
         assert_eq!(format("- <div>\n- foo").unwrap(), "- \n\n  <div>\n\n- foo");
     }
     #[test]
