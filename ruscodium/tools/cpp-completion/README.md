@@ -29,7 +29,8 @@ ruscodium/tools/cpp-completion/check \
   --revision "$(git rev-parse HEAD)" --native-compiler "$(rustc --version)"
 ```
 
-The driver also runs the pinned 652-example CommonMark formatter comparison and
+The driver also runs the pinned 652-example CommonMark formatter comparison
+and 25 additional mixed quote/list/code container probes, and
 compiles all generated and upstream handwritten functional C++ and all ten
 upstream GTest sources. The pinned CommonMark specification attribution is in
 `commonmark/ATTRIBUTION.md`. Strict builds and compatibility builds are separate:

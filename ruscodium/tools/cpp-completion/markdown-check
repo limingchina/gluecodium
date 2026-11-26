@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare 652 CommonMark examples with the JVM's exact Flexmark formatter."""
+"""Compare CommonMark and mixed-container probes with the JVM Flexmark formatter."""
 import argparse, collections, hashlib, json, os, re, subprocess, tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[3]; HERE=Path(__file__).resolve().parent; FIX=HERE/'commonmark'; LIB=ROOT/'gluecodium/build/install/gluecodium/lib'
@@ -18,6 +18,9 @@ def main():
  if len(rows)!=652:raise SystemExit(f'unexpected spec inventory: {len(rows)}')
  inputs=out/'inputs';inputs.mkdir()
  for row in rows:(inputs/f"{row['id']:03}.md").write_text(row['markdown'])
+ mixed=sorted((FIX/'mixed').glob('*.md'))
+ if len(mixed)!=25:raise SystemExit(f'unexpected mixed-container inventory: {len(mixed)}')
+ for path in mixed:(inputs/f'mixed-{path.name}').write_bytes(path.read_bytes())
  java=Path(os.environ['JAVA_HOME'])/'bin/java' if os.environ.get('JAVA_HOME') else 'java';javac=Path(os.environ['JAVA_HOME'])/'bin/javac' if os.environ.get('JAVA_HOME') else 'javac'
  with tempfile.TemporaryDirectory(prefix='cpp-markdown-') as temp:
   tmp=Path(temp);classes=tmp/'classes';classes.mkdir();src=tmp/'src';src.mkdir();graph=src/'graph.rs';comments=src/'native_comments.rs'
@@ -31,7 +34,13 @@ def main():
   if a!=b:
    error=path.with_suffix('.error');panic=path.with_suffix('.panic')
    mismatches.append(dict(row,jvm=a.decode('utf-8'),native=b.decode('utf-8') if b is not None else None,error=error.read_text() if error.exists() else ('panic' if panic.exists() else None)))
- report={'profile':'gluecodium.cpp-commonmark-formatter','version':1,'spec_sha256':sha(spec),'cases':len(rows),'matches':len(rows)-len(mismatches),'mismatches':mismatches,'mismatch_sections':dict(collections.Counter(x['section'] for x in mismatches)),'native_source_sha256':source_hashes,'jvm_jars_sha256':{p.name:sha(p) for p in sorted(LIB.glob('*.jar'))}}
- args.report.parent.mkdir(parents=True,exist_ok=True);args.report.write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n');print(f'{report["matches"]}/{len(rows)} formatter matches; report {args.report}',flush=True)
- if mismatches:raise SystemExit(1)
+ mixed_mismatches=[]
+ for item in mixed:
+  f=f'mixed-{item.name}';a=(out/'jvm'/f).read_bytes();path=out/'native'/f;b=path.read_bytes() if path.exists() else None
+  if a!=b:
+   error=path.with_suffix('.error');panic=path.with_suffix('.panic')
+   mixed_mismatches.append({'case':item.name,'input_sha256':sha(item),'jvm':a.decode('utf-8'),'native':b.decode('utf-8') if b is not None else None,'error':error.read_text() if error.exists() else ('panic' if panic.exists() else None)})
+ report={'profile':'gluecodium.cpp-commonmark-formatter','version':1,'spec_sha256':sha(spec),'cases':len(rows),'matches':len(rows)-len(mismatches),'mismatches':mismatches,'mixed_cases':len(mixed),'mixed_matches':len(mixed)-len(mixed_mismatches),'mixed_inputs_sha256':{p.name:sha(p) for p in mixed},'mixed_mismatches':mixed_mismatches,'mismatch_sections':dict(collections.Counter(x['section'] for x in mismatches)),'native_source_sha256':source_hashes,'jvm_jars_sha256':{p.name:sha(p) for p in sorted(LIB.glob('*.jar'))}}
+ args.report.parent.mkdir(parents=True,exist_ok=True);args.report.write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n');print(f'{report["matches"]}/{len(rows)} CommonMark and {report["mixed_matches"]}/{len(mixed)} mixed-container matches; report {args.report}',flush=True)
+ if mismatches or mixed_mismatches:raise SystemExit(1)
 if __name__=='__main__':main()
