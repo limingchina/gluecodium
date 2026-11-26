@@ -244,7 +244,9 @@ pub(crate) fn format_with_diagnostics(
         &normalize_blocks(&rewritten),
     ))));
 
-    rewritten = normalize_nested_quotes(&normalize_list_leading_blocks(&rewritten));
+    rewritten = normalize_quoted_item_boundaries(&normalize_nested_quotes(
+        &normalize_list_leading_blocks(&rewritten),
+    ));
     if let Some(tail) = quote_code_tail {
         let start = rewritten.rfind('\n').map_or(0, |n| n + 1);
         rewritten.replace_range(start.., &format!("  {tail}"));
@@ -385,6 +387,122 @@ fn normalize_comment_gaps(text: &str) -> String {
     apply_edits(text, edits)
 }
 
+// Preserve block boundaries at their containing quote depth inside list items.
+fn normalize_quoted_item_boundaries(text: &str) -> String {
+    use pulldown_cmark::TagEnd;
+    enum PrefixFrame {
+        Quote,
+        Item(usize),
+        Other,
+    }
+    struct Item {
+        start: usize,
+        has_content: bool,
+    }
+    fn prefix(frames: &[PrefixFrame]) -> String {
+        let mut out = String::new();
+        let mut pending = 0usize;
+        for frame in frames {
+            match frame {
+                PrefixFrame::Quote => pending += 1,
+                PrefixFrame::Item(width) => {
+                    if pending > 0 {
+                        out.push_str(&">".repeat(pending));
+                        out.push(' ');
+                        pending = 0;
+                    }
+                    out.push_str(&" ".repeat(*width));
+                }
+                PrefixFrame::Other => {}
+            }
+        }
+        if pending > 0 {
+            out.push_str(&">".repeat(pending));
+        }
+        out.trim_end().to_owned()
+    }
+    fn blank(line: &str) -> bool {
+        line.chars().all(|c| matches!(c, '>' | ' ' | '\t' | '\r'))
+    }
+    let mut stack = Vec::<TagEnd>::new();
+    let mut frames = Vec::<PrefixFrame>::new();
+    let mut items = Vec::<Item>::new();
+    let mut edits = Vec::new();
+    let mut headings = Vec::new();
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if matches!(tag, Tag::Item) {
+                    items.push(Item {
+                        start: range.start,
+                        has_content: false,
+                    });
+                } else if stack.last() == Some(&TagEnd::Item) {
+                    if let Some(item) = items.last_mut() {
+                        let before_prefix = prefix(&frames);
+                        if before_prefix.contains('>')
+                            && item.has_content
+                            && matches!(
+                                tag,
+                                Tag::BlockQuote(_) | Tag::Heading { .. } | Tag::CodeBlock(_)
+                            )
+                        {
+                            let start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+                            if start > item.start {
+                                let before = text[..start]
+                                    .trim_end_matches('\n')
+                                    .rsplit('\n')
+                                    .next()
+                                    .unwrap_or("");
+                                if !blank(before) {
+                                    edits.push((start..start, format!("{before_prefix}\n")));
+                                }
+                            }
+                        }
+                        if before_prefix.contains('>') && matches!(tag, Tag::Heading { .. }) {
+                            headings.push((range.end, before_prefix));
+                        }
+                        item.has_content = true;
+                    }
+                }
+                let frame = match &tag {
+                    Tag::BlockQuote(_) => PrefixFrame::Quote,
+                    Tag::Item => {
+                        let tail = &text[range.start..];
+                        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+                        PrefixFrame::Item(if digits > 0 { digits + 2 } else { 2 })
+                    }
+                    _ => PrefixFrame::Other,
+                };
+                frames.push(frame);
+                stack.push(tag.to_end());
+            }
+            Event::Text(_) if stack.last() == Some(&TagEnd::Item) => {
+                if let Some(item) = items.last_mut() {
+                    item.has_content = true;
+                }
+            }
+            Event::End(tag) => {
+                if matches!(tag, TagEnd::Item) {
+                    items.pop();
+                }
+                stack.pop();
+                frames.pop();
+            }
+            _ => {}
+        }
+    }
+    for (end, marker) in headings {
+        if end < text.len() {
+            let next = text[end..].split('\n').next().unwrap_or("");
+            if !blank(next) {
+                edits.push((end..end, format!("{marker}\n")));
+            }
+        }
+    }
+    apply_edits(text, edits)
+}
+
 /// Keep quote markers and sibling blocks inside their containing list item.
 fn normalize_nested_quotes(text: &str) -> String {
     use pulldown_cmark::TagEnd;
@@ -488,7 +606,45 @@ fn normalize_list_leading_blocks(text: &str) -> String {
     struct Item {
         marker_end: usize,
         indent: usize,
+        quote_prefix: String,
         first: bool,
+    }
+    let mut multi_quotes = BTreeMap::<usize, usize>::new();
+    let mut path = Vec::<TagEnd>::new();
+    let mut active_quotes = Vec::<(usize, Vec<(TagEnd, std::ops::Range<usize>)>)>::new();
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if matches!(path.last(), Some(TagEnd::BlockQuote(_))) {
+                    if let Some((_, children)) = active_quotes.last_mut() {
+                        children.push((tag.to_end(), range.clone()));
+                    }
+                }
+                if matches!(tag, Tag::BlockQuote(_)) {
+                    active_quotes.push((range.start, Vec::new()));
+                }
+                path.push(tag.to_end());
+            }
+            Event::End(tag) => {
+                if matches!(tag, TagEnd::BlockQuote(_)) {
+                    if let Some((start, children)) = active_quotes.pop() {
+                        if children.len() > 1 {
+                            let (first_kind, first) = &children[0];
+                            let (second_kind, second) = &children[1];
+                            let trailing_blank = text[first.end..second.start].contains('\n');
+                            if !(*first_kind == TagEnd::Paragraph
+                                && matches!(second_kind, TagEnd::List(_))
+                                && !trailing_blank)
+                            {
+                                multi_quotes.insert(start, first.start);
+                            }
+                        }
+                    }
+                }
+                path.pop();
+            }
+            _ => {}
+        }
     }
     let mut stack = Vec::new();
     let mut items: Vec<Option<Item>> = Vec::new();
@@ -499,11 +655,18 @@ fn normalize_list_leading_blocks(text: &str) -> String {
                 if matches!(tag, Tag::Item) {
                     let line_start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
                     let prefix = &text[line_start..range.start];
-                    let candidate = if prefix.trim().is_empty() {
+                    let quoted = prefix.contains('>')
+                        && prefix.chars().all(|c| matches!(c, '>' | ' ' | '\t'));
+                    let candidate = if prefix.trim().is_empty() || quoted {
                         let line_end = text[range.start..]
                             .find('\n')
                             .map_or(text.len(), |n| range.start + n);
-                        let line = &text[line_start..line_end];
+                        let line = if quoted {
+                            &text[range.start..line_end]
+                        } else {
+                            &text[line_start..line_end]
+                        };
+                        let base = if quoted { range.start } else { line_start };
                         let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
                         let tail = &line[leading..];
                         let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
@@ -517,8 +680,13 @@ fn normalize_list_leading_blocks(text: &str) -> String {
                             0
                         };
                         (marker_len > 0).then_some(Item {
-                            marker_end: line_start + leading + marker_len,
+                            marker_end: base + leading + marker_len,
                             indent: leading + marker_len + 1,
+                            quote_prefix: if quoted {
+                                prefix.to_owned()
+                            } else {
+                                String::new()
+                            },
                             first: true,
                         })
                     } else {
@@ -536,6 +704,23 @@ fn normalize_list_leading_blocks(text: &str) -> String {
                                 }
                                 _ => None,
                             };
+                            if let Some(&first) = multi_quotes
+                                .get(&range.start)
+                                .filter(|_| matches!(tag, Tag::BlockQuote(_)))
+                            {
+                                let gap = &text[item.marker_end..first];
+                                if !gap.contains('\n') {
+                                    let content_prefix = format!(
+                                        "{}{}>",
+                                        item.quote_prefix,
+                                        " ".repeat(item.indent)
+                                    );
+                                    edits.push((
+                                        item.marker_end..first,
+                                        format!("{gap}\n{content_prefix}\n{content_prefix} "),
+                                    ));
+                                }
+                            }
                             if range.start >= item.marker_end {
                                 let gap = &text[item.marker_end..range.start];
                                 if gap.trim().is_empty() {
@@ -553,7 +738,16 @@ fn normalize_list_leading_blocks(text: &str) -> String {
                                         };
                                         edits.push((
                                             item.marker_end..range.start + extra,
-                                            format!(" \n\n{}", " ".repeat(indent)),
+                                            if item.quote_prefix.is_empty() {
+                                                format!(" \n\n{}", " ".repeat(indent))
+                                            } else {
+                                                format!(
+                                                    " \n{}\n{}{}",
+                                                    item.quote_prefix.trim_end(),
+                                                    item.quote_prefix,
+                                                    " ".repeat(indent)
+                                                )
+                                            },
                                         ));
                                         if matches!(tag, Tag::Heading { .. } | Tag::HtmlBlock)
                                             && range.end < text.len()
@@ -1064,6 +1258,14 @@ fn normalize_loose_lists(text: &str) -> String {
                 }
             } else if ((list.loose && !list.nested) || (!list.loose && before.loose_child))
                 && !text[..position].ends_with("\n\n")
+                && !text[..position]
+                    .trim_end_matches('\n')
+                    .rsplit('\n')
+                    .next()
+                    .is_some_and(|line| {
+                        line.contains('>')
+                            && line.chars().all(|c| matches!(c, '>' | ' ' | '\t' | '\r'))
+                    })
             {
                 insertions.insert(position);
             }
@@ -1854,6 +2056,19 @@ mod tests {
         assert_eq!(
             format("> - > alpha\nbeta").unwrap(),
             "> - > alpha\n>   > beta"
+        );
+        assert_eq!(
+            format("> - > alpha\n>   >\n>   > beta").unwrap(),
+            "> - > \n>   >\n>   > alpha\n>   >\n>   > beta"
+        );
+        assert_eq!(
+            format("> - ```\n>   code\n>   ```").unwrap(),
+            "> - \n>\n>   ```\n>   code\n>   ```"
+        );
+        assert_eq!(format("> - a\n>\n> - b").unwrap(), "> - a\n>\n> - b");
+        assert_eq!(
+            format("> - a\n>   # heading\n>   more").unwrap(),
+            "> - a\n>\n>   # heading\n>\n>   more"
         );
         assert_eq!(format("> foo\n    - bar").unwrap(), "> foo\n> - bar");
         assert_eq!(format("- foo\n\n\t\tbar").unwrap(), "- foo\n\n      bar");
