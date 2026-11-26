@@ -1855,6 +1855,9 @@ fn validate_snapshot_values(graph: &Graph, snapshot: &Value) -> Result<(), Strin
                 .and_then(Value::as_str)
                 .is_some_and(|name| names.contains(&name))
     }
+    let root = graph.root.as_ref().ok_or("missing model root")?;
+    let references = field(graph, root, "referenceMap")?;
+    let references = references.as_object().ok_or("invalid reference map")?;
     for raw in snapshot["nodes"].as_array().ok_or("invalid nodes")? {
         let kind = raw["class"].as_str().unwrap().rsplit('.').next().unwrap();
         let properties = raw["properties"].as_object().ok_or("invalid properties")?;
@@ -2033,6 +2036,17 @@ fn validate_snapshot_values(graph: &Graph, snapshot: &Value) -> Result<(), Strin
         }
         if is_type_ref(kind) && properties.get("element") != properties.get("type") {
             return Err(format!("inconsistent {kind} type and element"));
+        }
+        if kind == "LimeLazyTypeRef" {
+            let name = properties
+                .get("elementFullName")
+                .and_then(Value::as_str)
+                .ok_or("invalid lazy type name")?;
+            if references.get(name) != properties.get("element") {
+                return Err(format!(
+                    "lazy type reference {name} does not match referenceMap"
+                ));
+            }
         }
         if kind == "LimeBasicTypeRef" {
             let ty = properties.get("type").ok_or("missing type")?;

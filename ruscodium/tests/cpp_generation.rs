@@ -453,15 +453,26 @@ fn dependencies_reorder_nested_aliases_in_the_complete_header() {
 
 fn rename_package(job: &mut Value, old: [&str; 2], new: [&str; 2]) {
     let root = job["snapshot"]["root"]["$ref"].as_str().unwrap().to_owned();
+    let old_prefix = format!("{}.{}.", old[0], old[1]);
+    let new_prefix = format!("{}.{}.", new[0], new[1]);
     for node in nodes(job) {
         if node["class"].as_str().unwrap().ends_with(".LimePath")
             && node["properties"]["head"] == json!(old)
         {
             node["properties"]["head"] = json!(new);
         }
+        if node["class"]
+            .as_str()
+            .unwrap()
+            .ends_with(".LimeLazyTypeRef")
+        {
+            if let Some(name) = node["properties"]["elementFullName"].as_str() {
+                if let Some(suffix) = name.strip_prefix(&old_prefix) {
+                    node["properties"]["elementFullName"] = json!(format!("{new_prefix}{suffix}"));
+                }
+            }
+        }
     }
-    let old_prefix = format!("{}.{}.", old[0], old[1]);
-    let new_prefix = format!("{}.{}.", new[0], new[1]);
     for map in ["referenceMap", "fileNameMap"] {
         let map = node_mut(job, &root)["properties"][map]
             .as_object_mut()
@@ -1088,4 +1099,61 @@ fn rejects_retained_field_constructor_when_field_is_filtered() {
     assert!(generate(TEMPLATES, &job).is_err());
     job["options"]["tags"] = json!(["inactive"]);
     assert!(generate(TEMPLATES, &job).is_ok());
+}
+
+#[test]
+fn lazy_type_reference_name_must_match_its_resolved_target() {
+    let source = "package review\nclass Owner {\n interface Left {\n fun right(): Right\n }\n interface Right {\n fun left(): Left\n }\n}\n";
+    let model = ruscodium::Model {
+        schema_version: 1,
+        files: vec![ruscodium::parse("nested.lime", source, false).unwrap()],
+    };
+    let mut job =
+        ruscodium::cpp_adapter::build_job(&model, &ruscodium::cpp_adapter::Options::default())
+            .unwrap();
+    let right = node_id(&job, "LimeInterface", "Right");
+    let reference = nodes(&mut job)
+        .iter()
+        .find(|n| {
+            n["class"].as_str().unwrap().ends_with("TypeRef")
+                && n["properties"]["type"]["$ref"] == right
+        })
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let node = node_mut(&mut job, &reference);
+    node["class"] = json!("com.here.gluecodium.model.lime.LimeLazyTypeRef");
+    let props = node["properties"].as_object_mut().unwrap();
+    props.remove("relativePath");
+    props.remove("parentPaths");
+    props.remove("imports");
+    props.insert("elementFullName".into(), json!("review.Owner.Right"));
+    let generated = generate(TEMPLATES, &job).unwrap();
+    let header = generated
+        .iter()
+        .find(|f| f.path.ends_with("review/Owner.h"))
+        .unwrap();
+    assert!(header.contents.contains("class Right;"));
+    node_mut(&mut job, &reference)["properties"]["elementFullName"] = json!("review.Owner.Left");
+    assert!(generate(TEMPLATES, &job).is_err());
+}
+
+#[test]
+fn filtering_first_overload_drops_its_ambiguous_parameter_scope() {
+    let job: Value = serde_json::from_slice(
+        &fs::read("tests/cpp-generation-fixtures/filtered-first-overload.json").unwrap(),
+    )
+    .unwrap();
+    let (files, warnings) =
+        ruscodium::cpp_generation::generate_with_diagnostics(TEMPLATES, &job).unwrap();
+    let header = files
+        .iter()
+        .find(|file| file.path.ends_with("review/Api.h"))
+        .unwrap();
+    assert!(header.contents.contains("use( const ::std::string& kept )"));
+    assert!(header.contents.contains("[use.kept:1]"));
+    assert!(warnings
+        .iter()
+        .any(|warning| warning.contains("use.kept:1")));
 }

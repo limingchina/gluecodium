@@ -180,7 +180,6 @@ pub(super) fn apply(
             .nodes
             .get(ref_id(value)?)
             .ok_or("invalid reference map node")?;
-        let mut retained_parameter_parent = None;
         if node.class.ends_with(".LimeParameter") {
             let path = field(graph, value, "path")?;
             let suffix = field(graph, &path, "disambiguator")?;
@@ -194,13 +193,11 @@ pub(super) fn apply(
                     .map(|v| v.as_str().ok_or("invalid parameter path"))
                     .collect::<Result<Vec<_>, _>>()?
                     .join(".");
-                let ambiguous = parent.clone();
                 parent.push(':');
                 parent.push_str(suffix);
                 if dropped.contains(&parent) {
                     continue;
                 }
-                retained_parameter_parent = Some(ambiguous);
             }
         }
         let mut prefixes = key
@@ -208,9 +205,7 @@ pub(super) fn apply(
             .map(|(i, _)| &key[..i])
             .collect::<Vec<_>>();
         prefixes.push(key);
-        if prefixes.into_iter().any(|name| {
-            dropped.contains(name) && retained_parameter_parent.as_deref() != Some(name)
-        }) {
+        if prefixes.into_iter().any(|name| dropped.contains(name)) {
             continue;
         }
         filtered.insert(key.clone(), value.clone());
