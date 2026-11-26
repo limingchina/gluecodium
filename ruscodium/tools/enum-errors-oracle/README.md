@@ -21,6 +21,17 @@ M15_ORACLE_OUTPUT=/tmp/m15-enum-inspection ruscodium/tools/enum-errors-oracle/ch
 M15_ORACLE_REPORT=/tmp/m15-enum-evidence.json ruscodium/tools/enum-errors-oracle/check
 ```
 
+To make the cross-file order reproducible, this test-only driver expands its
+main and auxiliary directories into explicitly sorted LIME file lists before
+passing them to the JVM loader. The native library and CLI still load the
+original directories independently and use their own deterministic discovery.
+The JVM loader otherwise inherits `File.listFiles()` filesystem order, while
+the native loader sorts file paths. The model projection remains order-sensitive:
+a deliberate swap of two main roots must be detected, and declaration order
+within each file is unchanged. The report records both ordered input lists.
+The runner copies and hashes its native executables before testing so concurrent
+builds cannot replace a binary during the run.
+
 The main group loads two LIME input files and one auxiliary file. It exercises
 cross-file and nested synchronous instance/static throwing functions, two ordered
 marked enums within one owner, void and non-void

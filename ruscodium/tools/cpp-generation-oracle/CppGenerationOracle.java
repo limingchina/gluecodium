@@ -19,6 +19,22 @@ public final class CppGenerationOracle {
         for (int i = 0; i < entries.length; i += 2) result.put((String)entries[i], entries[i + 1]);
         return result;
     }
+    /** Test-only ordered input list; preserves declaration order within each file. */
+    private static List<String> orderedLimeFiles(List<String> roots) throws Exception {
+        TreeSet<String> files = new TreeSet<>();
+        for (String root : roots) {
+            Path path = Path.of(root);
+            if (Files.isDirectory(path)) {
+                try (var entries = Files.walk(path)) {
+                    entries.filter(Files::isRegularFile).filter(file -> file.toString().endsWith(".lime"))
+                        .map(file -> file.toAbsolutePath().normalize().toString()).forEach(files::add);
+                }
+            } else if (Files.isRegularFile(path) && path.toString().endsWith(".lime")) {
+                files.add(path.toAbsolutePath().normalize().toString());
+            }
+        }
+        return List.copyOf(files);
+    }
     public static void main(String[] args) throws Exception {
         if (args.length != 2) throw new IllegalArgumentException("usage: CppGenerationOracle GROUP OUTPUT");
         String group = args[0]; Path output = Path.of(args[1]);
@@ -47,6 +63,10 @@ public final class CppGenerationOracle {
             }
             if (group.equals("comments-file-interface")) main = List.of(smoke + "input/CommentsInterface.lime");
             if (group.equals("comments-file-lambda")) main = List.of(smoke + "input/CommentsLambda.lime");
+        }
+        if ("1".equals(System.getenv("M15_ORACLE_SORTED_INPUTS"))) {
+            main = orderedLimeFiles(main);
+            aux = orderedLimeFiles(aux);
         }
         Files.writeString(output.resolve("stage.txt"), "load\n");
         LimeModel model = new LimeBasedLimeModelLoader().loadModel(main, aux, placeholders);
