@@ -460,3 +460,54 @@ fn imports_validate_before_tag_filter_and_types_resolve_after_it() {
         .unwrap_err()
         .contains("unresolved type"));
 }
+
+#[test]
+fn filtered_overloads_keep_loader_disambiguators_and_reference_visibility() {
+    let source = "package sample\ninterface Api {\n@EnableIf(\"Missing\")\nfun use(removed: Int)\nfun use(kept: String)\n// [use.kept:1]\nfun docs()\n}\n";
+    let m = model(source);
+    let value = cpp_adapter::build_job(&m, &Options::default()).unwrap();
+    let nodes = value["snapshot"]["nodes"].as_array().unwrap();
+    let root_id = value["snapshot"]["root"]["$ref"].as_str().unwrap();
+    let root = nodes.iter().find(|n| n["id"] == root_id).unwrap();
+    let refs = root["properties"]["referenceMap"].as_object().unwrap();
+    assert!(refs.contains_key("sample.Api.use:1"));
+    assert!(refs.contains_key("sample.Api.use"));
+    assert!(!refs.contains_key("sample.Api.use.kept:1"));
+    assert!(!refs.contains_key("sample.Api.use.kept"));
+    let (_, warnings) = cpp_adapter::generate_with_diagnostics(
+        &m,
+        "../gluecodium/src/main/resources/templates",
+        &Options::default(),
+    )
+    .unwrap();
+    assert!(warnings.iter().any(|w| w.contains("[use.kept:1]")));
+
+    let source = "package sample\ninterface Api {\nfun use(kept: String)\n@EnableIf(\"Missing\")\nfun use(removed: Int)\n// [use.kept]\nfun docs()\n}\n";
+    let m = model(source);
+    let value = cpp_adapter::build_job(&m, &Options::default()).unwrap();
+    let nodes = value["snapshot"]["nodes"].as_array().unwrap();
+    let root_id = value["snapshot"]["root"]["$ref"].as_str().unwrap();
+    let root = nodes.iter().find(|n| n["id"] == root_id).unwrap();
+    let refs = root["properties"]["referenceMap"].as_object().unwrap();
+    assert!(refs.contains_key("sample.Api.use.kept"));
+    assert!(!refs.contains_key("sample.Api.use:1"));
+}
+
+#[test]
+fn filtered_field_constructors_keep_original_disambiguator() {
+    let source = "package sample\nstruct Data {\nvalue: Int\n@EnableIf(\"Missing\")\nfield constructor(value)\nfield constructor()\n}\n";
+    let value = job(source).unwrap();
+    let nodes = value["snapshot"]["nodes"].as_array().unwrap();
+    let ctor = nodes
+        .iter()
+        .find(|n| {
+            n["class"]
+                .as_str()
+                .unwrap()
+                .ends_with("LimeFieldConstructor")
+        })
+        .unwrap();
+    let path = ctor["properties"]["path"]["$ref"].as_str().unwrap();
+    let path = nodes.iter().find(|n| n["id"] == path).unwrap();
+    assert_eq!(path["properties"]["disambiguator"], "1");
+}

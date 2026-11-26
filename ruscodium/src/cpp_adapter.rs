@@ -913,7 +913,16 @@ impl Builder {
             .cloned()
             .collect::<Vec<_>>()
             .join(".");
-        let suffix = if d.kind == "field_constructor" {
+        let original = self
+            .decl_paths
+            .get(&(self.current_file.clone(), d.span.start))
+            .cloned();
+        let suffix = if let Some((_, suffix)) = &original {
+            if d.kind == "field_constructor" {
+                *field_index += 1;
+            }
+            suffix.clone()
+        } else if d.kind == "field_constructor" {
             let i = *field_index;
             *field_index += 1;
             i.to_string()
@@ -928,7 +937,9 @@ impl Builder {
         } else {
             String::new()
         };
-        let full = if suffix.is_empty() {
+        let full = if let Some((full, _)) = original {
+            full
+        } else if suffix.is_empty() {
             base
         } else {
             format!("{base}:{suffix}")
@@ -1815,6 +1826,18 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
             }
         }
     }
+    // The loader assigns paths before either tag filter. Keep those identities
+    // even when earlier overloads or field constructors are later removed.
+    let mut original = Builder::new();
+    for f in &model.files {
+        let head = f.package.split('.').map(str::to_owned).collect::<Vec<_>>();
+        original.current_file = f.path.clone();
+        let mut index = 0;
+        for d in &f.declarations {
+            original.alloc(d, &head, &[], &mut index, None)?;
+        }
+    }
+    let original_paths = original.decl_paths;
     let mut paths = BTreeSet::new();
     for f in &mut model.files {
         if f.path.is_empty()
@@ -1879,6 +1902,7 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
     }
     check_literal_types(&model)?;
     let mut b = Builder::new();
+    b.decl_paths = original_paths.clone();
     fn index_decls(decls: &[Decl], scope: &str, out: &mut BTreeMap<String, Decl>) {
         for d in decls {
             let name = format!("{scope}.{}", d.name);
@@ -1911,6 +1935,24 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
             b.alloc(d, &head, &[], &mut index, None)?;
         }
     }
+    let dropped_paths: BTreeSet<String> = original_paths
+        .values()
+        .map(|(full, _)| full.clone())
+        .filter(|full| !b.refs.contains_key(full))
+        .collect();
+    // Filtered JVM models restore a bare lookup key when the first declaration
+    // of a name was removed but a numbered declaration remains.
+    let aliases: Vec<_> = b
+        .refs
+        .iter()
+        .filter_map(|(key, value)| {
+            key.split_once(':')
+                .map(|(base, _)| (base.to_owned(), value.clone()))
+        })
+        .collect();
+    for (base, value) in aliases {
+        b.refs.entry(base).or_insert(value);
+    }
     let mut top = Vec::new();
     let mut aux = Vec::new();
     let mut files = BTreeMap::new();
@@ -1934,10 +1976,33 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
     let mut indexed = b.refs.clone();
     indexed.retain(|_, v| {
         let i = v["$ref"].as_str().unwrap()[1..].parse::<usize>().unwrap() - 1;
-        !b.nodes[i]["class"]
+        let node = &b.nodes[i];
+        if node["class"]
             .as_str()
             .unwrap()
             .ends_with(".LimeLambdaParameter")
+        {
+            return false;
+        }
+        let Some(path_id) = node["properties"]["path"]["$ref"].as_str() else {
+            return true;
+        };
+        let path_index = path_id[1..].parse::<usize>().unwrap() - 1;
+        let path = &b.nodes[path_index]["properties"];
+        let head = path["head"].as_array().unwrap();
+        let tail = path["tail"].as_array().unwrap();
+        for length in 0..tail.len() {
+            let parent = head
+                .iter()
+                .chain(tail.iter().take(length))
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(".");
+            if dropped_paths.contains(&parent) {
+                return false;
+            }
+        }
+        true
     });
     b.set(&root,json!({"auxiliaryElements":aux,"fileNameMap":files,"referenceMap":indexed,"topElements":top}));
     // Derive type views by chasing alias edges; all targets come from this graph.
