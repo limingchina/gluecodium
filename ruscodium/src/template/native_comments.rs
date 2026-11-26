@@ -239,11 +239,16 @@ pub(crate) fn format_with_diagnostics(
         rewritten.replace_range(range, &value);
     }
     rewritten = normalize_block_boundaries(&rewritten);
+    let quote_code_tail = quote_code_end_content(&rewritten);
     rewritten = normalize_refdefs(&normalize_quotes(&normalize_misc(&normalize_loose_lists(
         &normalize_blocks(&rewritten),
     ))));
 
     rewritten = normalize_nested_quotes(&normalize_list_leading_blocks(&rewritten));
+    if let Some(tail) = quote_code_tail {
+        let start = rewritten.rfind('\n').map_or(0, |n| n + 1);
+        rewritten.replace_range(start.., &format!("  {tail}"));
+    }
     let diagnostics = missing
         .into_iter()
         .map(|name| DocWarning {
@@ -397,6 +402,47 @@ fn normalize_nested_quotes(text: &str) -> String {
         }
     }
     apply_edits(text, edits)
+}
+
+/// Flexmark emits the final line of a terminal quoted indented code block
+/// without its quote prefix. Preserve the parser's decoded code indentation.
+fn quote_code_end_content(text: &str) -> Option<String> {
+    use pulldown_cmark::{CodeBlockKind, TagEnd};
+    let mut stack = Vec::new();
+    let mut candidate: Option<(std::ops::Range<usize>, String)> = None;
+    let mut result = None;
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if matches!(tag, Tag::CodeBlock(CodeBlockKind::Indented))
+                    && matches!(stack.last(), Some(TagEnd::BlockQuote(_)))
+                    && !stack.contains(&TagEnd::Item)
+                {
+                    candidate = Some((range, String::new()));
+                }
+                stack.push(tag.to_end());
+            }
+            Event::Text(value) => {
+                if let Some((_, contents)) = candidate.as_mut() {
+                    contents.push_str(&value);
+                }
+            }
+            Event::End(tag) => {
+                if matches!(tag, TagEnd::CodeBlock) {
+                    if let Some((range, contents)) = candidate.take() {
+                        if range.end == text.len() {
+                            if let Some(last) = contents.lines().last() {
+                                result = Some(last.to_owned());
+                            }
+                        }
+                    }
+                }
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    result
 }
 
 /// Put a leading block on its own line inside a list item, and join a simple
@@ -1694,6 +1740,15 @@ mod tests {
         assert_eq!(
             format("    chunk1\n      \n      chunk2").unwrap(),
             "chunk1\n\n    chunk2"
+        );
+        assert_eq!(format(">\t\tfoo").unwrap(), "foo");
+        assert_eq!(
+            format(">     foo\n>       bar").unwrap(),
+            ">     foo\n    bar"
+        );
+        assert_eq!(
+            format(">     foo\n>     bar\n\nnext").unwrap(),
+            ">     foo\n>     bar\n\nnext"
         );
     }
 
