@@ -2120,11 +2120,15 @@ fn validate_method_names(graph: &Graph, options: &Options) -> Result<(), String>
         }
         if kind == "LimeStruct" {
             let mut constructors = BTreeSet::new();
+            let retained_fields = array(graph, &this, "fields")?;
             for constructor in array(graph, &this, "fieldConstructors")? {
                 let name = function_signature_name(graph, &config, &constructor)?;
                 let mut signature = Vec::new();
                 for reference in array(graph, &constructor, "fieldRefs")? {
                     let field_node = field(graph, &reference, "element")?;
+                    if !retained_fields.contains(&field_node) {
+                        return Err("field constructor references a filtered field".into());
+                    }
                     signature.push(
                         resolver.signature_type(graph, &field(graph, &field_node, "typeRef")?)?,
                     );

@@ -1062,3 +1062,30 @@ fn rejects_field_constructor_with_foreign_struct_reference() {
     }
     assert!(generate(TEMPLATES, &job).is_err());
 }
+
+#[test]
+fn rejects_retained_field_constructor_when_field_is_filtered() {
+    let mut job = fixture("default");
+    let owner = node_id(&job, "LimeStruct", "Data");
+    let ctor = node_mut(&mut job, &owner)["properties"]["fieldConstructors"][0]["$ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let field_ref = node_mut(&mut job, &ctor)["properties"]["fieldRefs"][0]["$ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let field = node_mut(&mut job, &field_ref)["properties"]["element"]["$ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let attrs = node_mut(&mut job, &field)["properties"]["attributes"]["$ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    node_mut(&mut job, &attrs)["properties"]["attributes"] =
+        json!({"CPP":{"ENABLE_IF":"inactive"}});
+    assert!(generate(TEMPLATES, &job).is_err());
+    job["options"]["tags"] = json!(["inactive"]);
+    assert!(generate(TEMPLATES, &job).is_ok());
+}
