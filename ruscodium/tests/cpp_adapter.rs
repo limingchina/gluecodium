@@ -705,3 +705,21 @@ fn duplicate_filtered_struct_constructor_remaps_its_field_refs() {
     )
     .is_ok());
 }
+
+#[test]
+fn duplicate_filtered_parent_remaps_to_the_retained_type() {
+    let source = "package sample\n@EnableIf(\"missing\")\n@Cpp(\"OldBase\")\nopen class Base {}\n@Cpp(\"NewBase\")\nopen class Base {}\nclass Derived: Base {}\n";
+    let files = cpp_adapter::generate(
+        &model(source),
+        "../gluecodium/src/main/resources/templates",
+        &Options::default(),
+    )
+    .unwrap();
+    let derived = files
+        .iter()
+        .find(|f| f.path.ends_with("Derived.h"))
+        .unwrap();
+    assert!(derived.contents.contains("public ::sample::NewBase"));
+    assert!(derived.contents.contains("NewBase.h"));
+    assert!(!derived.contents.contains("OldBase"));
+}
