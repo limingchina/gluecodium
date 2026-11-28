@@ -1179,6 +1179,22 @@ fn overloaded_container_children_require_one_actual_indexed_owner() {
         .clone();
     let first = roots[0]["$ref"].as_str().unwrap();
     let second = roots[1]["$ref"].as_str().unwrap();
+    let attrs = node_mut(&mut job, first)["properties"]["attributes"]["$ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    node_mut(&mut job, &attrs)["properties"]["attributes"]["CPP"] = json!({"NAME":"Dropped"});
+    let files = generate(TEMPLATES, &job).unwrap();
+    let header = files
+        .iter()
+        .find(|file| file.path.ends_with("review/Holder.h"))
+        .unwrap();
+    assert!(header
+        .contents
+        .contains("struct _GLUECODIUM_CPP_EXPORT Nested"));
+    assert!(files
+        .iter()
+        .all(|file| !file.contents.contains("Dropped.h")));
     let nested = node_mut(&mut job, second)["properties"]["structs"][0].clone();
     node_mut(&mut job, first)["properties"]["structs"]
         .as_array_mut()
@@ -1252,4 +1268,80 @@ fn unresolved_exception_edges_in_filtered_declarations_are_not_dereferenced() {
         job["options"]["tags"] = json!(["active"]);
         assert!(generate(TEMPLATES, &job).is_err(), "retained {kind}");
     }
+}
+
+#[test]
+fn filtered_duplicate_container_uses_retained_owner_for_nested_types() {
+    let job: Value = serde_json::from_slice(
+        &fs::read("tests/cpp-generation-fixtures/duplicate-container-nested-consumer.json")
+            .unwrap(),
+    )
+    .unwrap();
+    let files = generate(TEMPLATES, &job).unwrap();
+    let consumer = files
+        .iter()
+        .find(|file| file.path.ends_with("review/Consumer.h"))
+        .unwrap();
+    assert!(consumer.contents.contains("#include \"review/Holder.h\""));
+    assert!(consumer.contents.contains("::review::Holder::Nested"));
+    assert!(!consumer.contents.contains("Dropped.h"));
+}
+
+#[test]
+fn skipped_unresolved_positional_values_keep_raw_facts() {
+    let source = "package review\n@EnableIf(\"Missing\")\nclass Named {\n struct Skipped {\n a: Absent = { 1, [Missing.Value] }\n b: List<Int> = [1, Missing.Value]\n c: Absent = Missing.Value\n }\n}\nclass Named { fun kept() }\n";
+    let model = ruscodium::Model {
+        schema_version: 1,
+        files: vec![ruscodium::parse("input.lime", source, false).unwrap()],
+    };
+    let mut job = ruscodium::cpp_adapter::build_job(&model, &Default::default()).unwrap();
+    assert!(nodes(&mut job).iter().any(|n| n["class"]
+        .as_str()
+        .unwrap()
+        .ends_with(".LimePositionalTypeRef")
+        && n["properties"]["type"].is_null()));
+    assert!(generate(TEMPLATES, &job).is_ok());
+    job["options"]["tags"] = json!(["Missing"]);
+    assert!(generate(TEMPLATES, &job).is_err());
+}
+
+#[test]
+fn unresolved_filtered_field_constructor_reference_is_deferred() {
+    let mut job = fixture("default");
+    let owner = node_id(&job, "LimeStruct", "Data");
+    let ctor = node_mut(&mut job, &owner)["properties"]["fieldConstructors"][0]["$ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let attrs = node_mut(&mut job, &ctor)["properties"]["attributes"]["$ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let field_ref = node_mut(&mut job, &ctor)["properties"]["fieldRefs"][0]["$ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let struct_ref = node_mut(&mut job, &ctor)["properties"]["structRef"].clone();
+    let field = node_mut(&mut job, &field_ref)["properties"]["element"]["$ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = node_mut(&mut job, &field)["properties"]["path"]["$ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let name = node_mut(&mut job, &path)["properties"]["tail"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let props = &mut node_mut(&mut job, &field_ref)["properties"];
+    props["element"] = Value::Null;
+    props["structTypeRef"] = struct_ref;
+    props["fieldName"] = name;
+    node_mut(&mut job, &attrs)["properties"]["attributes"] = json!({"CPP":{"SKIP":true}});
+    assert!(generate(TEMPLATES, &job).is_ok());
+    node_mut(&mut job, &attrs)["properties"]["attributes"] = json!({});
+    assert!(generate(TEMPLATES, &job).is_err());
 }

@@ -4,10 +4,7 @@ use crate::template::{
     Graph,
 };
 use serde_json::{json, Value};
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::{cell::RefCell, collections::BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Include {
@@ -63,28 +60,25 @@ impl ModelPath {
 pub(super) struct Context<'a> {
     graph: &'a Graph,
     config: &'a NativeCppConfig,
-    paths: BTreeMap<ModelPath, Vec<Value>>,
+    references: &'a serde_json::Map<String, Value>,
     resolver: RefCell<Option<NativeCppResolver>>,
 }
 impl<'a> Context<'a> {
     pub(super) fn new(graph: &'a Graph, config: &'a NativeCppConfig) -> Result<Self, String> {
-        let mut c = Self {
+        let root = graph.root.as_ref().ok_or("missing model root")?;
+        let root_id = super::ref_id(root)?;
+        let references = graph
+            .nodes
+            .get(root_id)
+            .and_then(|node| node.properties.get("referenceMap"))
+            .and_then(Value::as_object)
+            .ok_or("invalid reference map")?;
+        Ok(Self {
             graph,
             config,
-            paths: BTreeMap::new(),
+            references,
             resolver: RefCell::new(None),
-        };
-        for (id, n) in &graph.nodes {
-            if n.properties.contains_key("path")
-                && n.properties.contains_key("attributes")
-                && n.properties.contains_key("external")
-            {
-                let v = json!({"$ref":id});
-                let p = c.path(&v)?;
-                c.paths.entry(p).or_default().push(v);
-            }
-        }
-        Ok(c)
+        })
     }
     fn get(&self, v: &Value, key: &str) -> Result<Value, String> {
         self.graph
@@ -133,11 +127,11 @@ impl<'a> Context<'a> {
         while p.tail.len() > 1 {
             p = p.parent();
         }
-        match self.paths.get(&p).map(Vec::as_slice) {
-            Some([v]) => Ok(v.clone()),
-            Some(_) => Err(format!("duplicate native C++ path {}", p.text())),
-            None => Err(format!("missing native C++ owning root {}", p.text())),
-        }
+        self.indexed(&p)
+            .ok_or_else(|| format!("missing native C++ owning root {}", p.text()))
+    }
+    fn indexed(&self, path: &ModelPath) -> Option<Value> {
+        self.references.get(&path.text()).cloned()
     }
     fn name(&self, v: &Value) -> Result<String, String> {
         let mut resolver = self.resolver.borrow_mut();
@@ -203,10 +197,7 @@ impl<'a> Context<'a> {
                 return Ok(vec![self.inc(&current)?]);
             }
             current = self
-                .paths
-                .get(&path.parent())
-                .and_then(|v| v.first())
-                .cloned()
+                .indexed(&path.parent())
                 .ok_or("missing include parent")?;
         }
     }

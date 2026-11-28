@@ -1147,14 +1147,16 @@ fn validate_graph(graph: &Graph, job: &Job) -> Result<(), String> {
             }
             if kind == "LimeFieldConstructor" {
                 let struct_ref = field(graph, element, "structRef")?;
-                if field(graph, &struct_ref, "type")? != *parent_value {
+                let target = field(graph, &struct_ref, "type")?;
+                if !target.is_null() && target != *parent_value {
                     return Err(format!(
                         "field constructor {name} refers to a different struct"
                     ));
                 }
                 let fields = array(graph, parent_value, "fields")?;
                 for reference in array(graph, element, "fieldRefs")? {
-                    if !fields.contains(&field(graph, &reference, "element")?) {
+                    let target = field(graph, &reference, "element")?;
+                    if !target.is_null() && !fields.contains(&target) {
                         return Err(format!(
                             "field constructor {name} refers to a field of another struct"
                         ));
@@ -1173,6 +1175,8 @@ fn validate_graph(graph: &Graph, job: &Job) -> Result<(), String> {
             "typeRef",
             "errorType",
             "structRef",
+            "structTypeRef",
+            "parentTypeRef",
             "elementType",
             "keyType",
             "valueType",
@@ -1849,6 +1853,10 @@ fn validate_snapshot_shape(snapshot: &Value) -> Result<(), String> {
                 ["relativePath", "parentPaths", "imports"]
                     .into_iter()
                     .collect()
+            } else if kind == "LimePositionalTypeRef" {
+                ["parentTypeRef", "index"].into_iter().collect()
+            } else if kind == "LimeLazyFieldRef" {
+                ["structTypeRef", "fieldName"].into_iter().collect()
             } else {
                 BTreeSet::new()
             };
@@ -1859,6 +1867,13 @@ fn validate_snapshot_shape(snapshot: &Value) -> Result<(), String> {
                 expected.difference(&actual).collect::<Vec<_>>(),
                 actual.difference(&expected).collect::<Vec<_>>()
             ));
+        }
+        if (kind == "LimePositionalTypeRef"
+            && actual.contains("parentTypeRef") != actual.contains("index"))
+            || (kind == "LimeLazyFieldRef"
+                && actual.contains("structTypeRef") != actual.contains("fieldName"))
+        {
+            return Err(format!("incomplete raw reference facts on {kind}"));
         }
     }
     Ok(())
@@ -1957,7 +1972,13 @@ fn validate_snapshot_values(graph: &Graph, snapshot: &Value) -> Result<(), Strin
                         })
                     })
                 }
-                "index" => value.is_i64() || value.is_u64(),
+                "index" if kind == "LimePositionalTypeRef" => {
+                    value.as_u64().is_some_and(|v| v <= i32::MAX as u64)
+                }
+                "index" => value.as_i64().is_some_and(|v| i32::try_from(v).is_ok()),
+                "fieldName" if kind == "LimeLazyFieldRef" => {
+                    value.as_str().is_some_and(|v| !v.is_empty())
+                }
                 "path" => target(value, "LimePath"),
                 "parentPaths" | "imports" => list(value, "LimePath"),
                 "comment"
@@ -1989,12 +2010,14 @@ fn validate_snapshot_values(graph: &Graph, snapshot: &Value) -> Result<(), Strin
                 "fieldRefs" => list(value, "LimeLazyFieldRef"),
                 "parents" => list(value, "typeRef"),
                 "exceptions" => list(value, "LimeException"),
-                "typeRef" | "errorType" | "structRef" | "elementType" | "keyType" | "valueType" => {
-                    target(value, "typeRef")
-                }
+                "typeRef" | "errorType" | "structRef" | "elementType" | "keyType" | "valueType"
+                | "parentTypeRef" | "structTypeRef" => target(value, "typeRef"),
                 "returnType" => target(value, "LimeReturnType"),
                 "type" if kind == "LimeAmbiguousTypeRef" && value.is_null() => {
                     properties.contains_key("relativePath")
+                }
+                "type" if kind == "LimePositionalTypeRef" && value.is_null() => {
+                    properties.contains_key("parentTypeRef") && properties.contains_key("index")
                 }
                 "type" => target(
                     value,
@@ -2010,6 +2033,17 @@ fn validate_snapshot_values(graph: &Graph, snapshot: &Value) -> Result<(), Strin
                 {
                     properties.contains_key("relativePath")
                 }
+                "element" if kind == "LimePositionalTypeRef" && value.is_null() => {
+                    properties.contains_key("parentTypeRef") && properties.contains_key("index")
+                }
+                "element" if kind == "LimePositionalEnumeratorRef" && value.is_null() => true,
+                "element" if kind == "LimeLazyFieldRef" && value.is_null() => {
+                    properties.contains_key("structTypeRef") && properties.contains_key("fieldName")
+                }
+                "element" if kind == "LimeLazyFunctionCall" && value.is_null() => properties
+                    .get("elementFullName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty()),
                 "element"
                     if matches!(
                         kind,
@@ -2180,6 +2214,10 @@ fn validate_method_names(graph: &Graph, options: &Options) -> Result<(), String>
             let mut constructors = BTreeSet::new();
             let retained_fields = array(graph, &this, "fields")?;
             for constructor in array(graph, &this, "fieldConstructors")? {
+                let struct_ref = field(graph, &constructor, "structRef")?;
+                if field(graph, &struct_ref, "type")? != this {
+                    return Err("field constructor has an unresolved struct reference".into());
+                }
                 let name = function_signature_name(graph, &config, &constructor)?;
                 let mut signature = Vec::new();
                 for reference in array(graph, &constructor, "fieldRefs")? {
