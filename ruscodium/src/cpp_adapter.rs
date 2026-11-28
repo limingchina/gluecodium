@@ -596,6 +596,12 @@ fn check_literal_types(model: &Model) -> Result<(), String> {
 struct Builder {
     nodes: Vec<Value>,
     refs: BTreeMap<String, Value>,
+    active_refs: BTreeMap<String, Value>,
+    active_decls: BTreeSet<(String, usize)>,
+    scope_head: Vec<String>,
+    scope_tail: Vec<String>,
+    scope_suffix: String,
+    current_active: bool,
     raw: Map<String, Value>,
     overlays: Map<String, Value>,
     absences: Map<String, Value>,
@@ -611,6 +617,12 @@ impl Builder {
         Self {
             nodes: vec![],
             refs: BTreeMap::new(),
+            active_refs: BTreeMap::new(),
+            active_decls: BTreeSet::new(),
+            scope_head: Vec::new(),
+            scope_tail: Vec::new(),
+            scope_suffix: String::new(),
+            current_active: true,
             raw: Map::new(),
             overlays: Map::new(),
             absences: Map::new(),
@@ -691,11 +703,14 @@ impl Builder {
                     .collect::<Vec<_>>()
                     .join(".");
                 let full = format!("{owner}.{function}");
-                let target = self
-                    .refs
-                    .get(&full)
-                    .ok_or_else(|| format!("@AfterConstruction function {full} was not found"))?
-                    .clone();
+                let target = (if self.current_active {
+                    &self.active_refs
+                } else {
+                    &self.refs
+                })
+                .get(&full)
+                .cloned()
+                .unwrap_or(Value::Null);
                 let mut parameters = Vec::new();
                 for name in arguments
                     .split(',')
@@ -703,11 +718,14 @@ impl Builder {
                     .filter(|n| !n.is_empty())
                 {
                     let ty = if name == "this" {
-                        let target = self
-                            .refs
-                            .get(&owner)
-                            .ok_or("@AfterConstruction missing owner")?
-                            .clone();
+                        let target = (if self.current_active {
+                            &self.active_refs
+                        } else {
+                            &self.refs
+                        })
+                        .get(&owner)
+                        .ok_or("@AfterConstruction missing owner")?
+                        .clone();
                         let attrs = self.attr(None)?;
                         self.node("LimeLazyTypeRef", json!({"attributes":attrs,"element":target,"elementFullName":owner,"isNullable":false,"type":target}))
                     } else {
@@ -849,6 +867,32 @@ impl Builder {
         let id = BASIC.iter().find(|(n, _)| *n == name).unwrap().1;
         Ok(self.node("LimeBasicTypeRef",json!({"attributes":a,"element":target,"elementFullName":id,"isNullable":nullable,"type":target})))
     }
+    fn lazy_context(&mut self, value_reference: bool) -> (Vec<Value>, Vec<Value>) {
+        let head = self.scope_head.clone();
+        let tail = self.scope_tail.clone();
+        let suffix = self.scope_suffix.clone();
+        let mut parents = vec![self.path(&head, &tail, &suffix)];
+        for i in (0..tail.len()).rev() {
+            parents.push(self.path(&head, &tail[..i], ""));
+        }
+        for i in (0..head.len()).rev() {
+            parents.push(self.path(&head[..i], &[], ""));
+        }
+        let mut imports = Vec::new();
+        for name in self.imports.clone() {
+            let mut parts = name.split('.').map(str::to_owned).collect::<Vec<_>>();
+            let last = parts.pop().unwrap_or_default();
+            imports.push(self.path(&parts, &[last], ""));
+        }
+        if value_reference {
+            parents.extend(imports.clone());
+        }
+        (parents, imports)
+    }
+    fn positional_type(&mut self, parent: &Value, index: usize) -> Result<Value, String> {
+        let attributes = self.attr(None)?;
+        Ok(self.node("LimePositionalTypeRef", json!({"attributes":attributes,"element":null,"type":null,"isNullable":false,"parentTypeRef":parent,"index":index})))
+    }
     fn type_ref(&mut self, t: &TypeRef) -> Result<Value, String> {
         if BASIC.iter().any(|(n, _)| *n == t.name) {
             let r = self.basic_ref(&t.name, t.nullable)?;
@@ -876,11 +920,18 @@ impl Builder {
             self.overlays
                 .insert(v["$ref"].as_str().unwrap().into(), json!({"actualType":v}));
             v
-        } else {
-            self.refs
-                .get(t.resolved.as_ref().ok_or("unresolved type")?)
+        } else if let Some(resolved) = &t.resolved {
+            self.active_refs
+                .get(resolved)
                 .ok_or("missing resolved type")?
                 .clone()
+        } else if !self.current_active {
+            let a = self.attributes(&t.annotations)?;
+            let (parents, imports) = self.lazy_context(false);
+            let relative = t.name.split('.').collect::<Vec<_>>();
+            return Ok(self.node("LimeAmbiguousTypeRef", json!({"attributes":a,"element":null,"isNullable":t.nullable,"type":null,"relativePath":relative,"parentPaths":parents,"imports":imports})));
+        } else {
+            return Err("unresolved type".into());
         };
         let a = self.attributes(&t.annotations)?;
         let kind = if t.builtin {
@@ -1089,6 +1140,22 @@ impl Builder {
                     (l.raw.trim(), None)
                 };
                 let clean_name = name.replace('`', "");
+                if !self.current_active {
+                    let attrs = self.attr(None)?;
+                    let (parents, imports) = self.lazy_context(true);
+                    let relative = clean_name.split('.').collect::<Vec<_>>();
+                    let reference = if let Some(index) = position {
+                        let type_attrs = self.attr(None)?;
+                        let enum_type = self.node("LimeAmbiguousTypeRef", json!({"attributes":type_attrs,"element":null,"type":null,"isNullable":false,"relativePath":relative,"parentPaths":parents,"imports":imports}));
+                        self.node("LimePositionalEnumeratorRef", json!({"attributes":attrs,"element":null,"typeRef":enum_type,"index":index}))
+                    } else {
+                        self.node("LimeAmbiguousConstantRef", json!({"attributes":attrs,"element":null,"relativePath":relative,"parentPaths":parents,"imports":imports}))
+                    };
+                    return Ok(self.node(
+                        "LimeValue$Constant",
+                        json!({"attributes":a,"typeRef":ty,"valueRef":reference}),
+                    ));
+                }
                 let mut target = self.find_value_target(&clean_name, scope)?;
                 let reference = if let Some(index) = position {
                     let enum_decl = self
@@ -1129,23 +1196,36 @@ impl Builder {
                     }
                     target.push('.');
                     target.push_str(&found.ok_or("positional enumerator not found")?);
-                    let element = self.refs.get(&target).ok_or("missing enumerator")?.clone();
+                    let element = (if self.current_active {
+                        &self.active_refs
+                    } else {
+                        &self.refs
+                    })
+                    .get(&target)
+                    .ok_or("missing enumerator")?
+                    .clone();
                     let enum_target = target.rsplit_once('.').unwrap().0;
-                    let enum_ref = self
-                        .refs
-                        .get(enum_target)
-                        .ok_or("missing enumeration")?
-                        .clone();
+                    let enum_ref = (if self.current_active {
+                        &self.active_refs
+                    } else {
+                        &self.refs
+                    })
+                    .get(enum_target)
+                    .ok_or("missing enumeration")?
+                    .clone();
                     let attrs = self.attr(None)?;
                     let enum_type = self.node("LimeAmbiguousTypeRef",json!({"attributes":attrs,"element":enum_ref,"isNullable":false,"type":enum_ref}));
                     let attrs = self.attr(None)?;
                     self.node("LimePositionalEnumeratorRef",json!({"attributes":attrs,"element":element,"typeRef":enum_type,"index":index}))
                 } else {
-                    let element = self
-                        .refs
-                        .get(&target)
-                        .ok_or("missing value target")?
-                        .clone();
+                    let element = (if self.current_active {
+                        &self.active_refs
+                    } else {
+                        &self.refs
+                    })
+                    .get(&target)
+                    .ok_or("missing value target")?
+                    .clone();
                     let decl = self
                         .declarations
                         .get(&target)
@@ -1165,6 +1245,37 @@ impl Builder {
                 ));
             }
             "list" | "map" | "struct" => {
+                if !self.current_active {
+                    let mut values = Vec::new();
+                    if l.kind == "map" {
+                        for pair in l.children.as_chunks::<2>().0 {
+                            let kt = self.positional_type(ty, 0)?;
+                            let vt = self.positional_type(ty, 1)?;
+                            let key = self.literal(&pair[0], &kt, None, scope)?;
+                            let value = self.literal(&pair[1], &vt, None, scope)?;
+                            let attrs = self.attr(None)?;
+                            let void = self.basic_ref("Void", false)?;
+                            values.push(self.node(
+                                "LimeValue$KeyValuePair",
+                                json!({"attributes":attrs,"typeRef":void,"key":key,"value":value}),
+                            ));
+                        }
+                    } else {
+                        for (i, item) in l.children.iter().enumerate() {
+                            let child =
+                                self.positional_type(ty, if l.kind == "struct" { i } else { 0 })?;
+                            values.push(self.literal(item, &child, None, scope)?);
+                        }
+                    }
+                    let kind = if l.kind == "struct" {
+                        "LimeValue$StructInitializer"
+                    } else {
+                        "LimeValue$InitializerList"
+                    };
+                    return Ok(
+                        self.node(kind, json!({"attributes":a,"typeRef":ty,"values":values}))
+                    );
+                }
                 let source = self.actual_source_type(source_ty.ok_or("initializer lacks type")?)?;
                 let mut values = Vec::new();
                 if l.kind == "struct" {
@@ -1315,6 +1426,12 @@ impl Builder {
             .get(&key)
             .ok_or_else(|| format!("missing indexed declaration {key}"))?
             .clone();
+        self.current_active = self
+            .active_decls
+            .contains(&(self.current_file.clone(), d.span.start));
+        self.scope_head = head.to_vec();
+        self.scope_tail = names.clone();
+        self.scope_suffix = suffix.clone();
         let path = self.path(head, &names, &suffix);
         let attr = self.decl_attributes(d, head, &names)?;
         let doc = docs::parse_documentation(&d.docs)?;
@@ -1407,6 +1524,12 @@ impl Builder {
             }
             params.push(pv);
         }
+        self.current_active = self
+            .active_decls
+            .contains(&(self.current_file.clone(), d.span.start));
+        self.scope_head = head.to_vec();
+        self.scope_tail = names.clone();
+        self.scope_suffix = suffix.clone();
         let external = self.external(d.descriptor.as_ref())?;
         let mut p = json!({"attributes":attr,"comment":comment,"external":external,"path":path});
         match d.kind.as_str() {
@@ -1503,7 +1626,11 @@ impl Builder {
                         .cloned()
                         .collect::<Vec<_>>()
                         .join(".");
-                    let target = self.refs[&owner].clone();
+                    let target = if self.current_active {
+                        self.active_refs[&owner].clone()
+                    } else {
+                        self.refs[&owner].clone()
+                    };
                     let a = self.attr(None)?;
                     self.node(
                         "LimeAmbiguousTypeRef",
@@ -1768,19 +1895,33 @@ impl Builder {
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(".");
-                let target = self.refs[&owner].clone();
+                let target = if self.current_active {
+                    self.active_refs[&owner].clone()
+                } else {
+                    self.refs[&owner].clone()
+                };
                 let a = self.attr(None)?;
                 p["structRef"]=self.node("LimeLazyTypeRef",json!({"attributes":a,"element":target,"elementFullName":owner,"isNullable":false,"type":target}));
                 let mut fields = Vec::new();
                 for param in &d.params {
                     let key = format!("{owner}.{}", param.name);
-                    let f = self
-                        .refs
-                        .get(&key)
-                        .ok_or("unknown field constructor field")?
-                        .clone();
+                    let f = (if self.current_active {
+                        &self.active_refs
+                    } else {
+                        &self.refs
+                    })
+                    .get(&key)
+                    .cloned();
                     let a = self.attributes(&param.annotations)?;
-                    fields.push(self.node("LimeLazyFieldRef", json!({"attributes":a,"element":f})));
+                    if let Some(f) = f {
+                        fields.push(
+                            self.node("LimeLazyFieldRef", json!({"attributes":a,"element":f})),
+                        );
+                    } else if !self.current_active {
+                        fields.push(self.node("LimeLazyFieldRef", json!({"attributes":a,"element":null,"structTypeRef":p["structRef"],"fieldName":param.name})));
+                    } else {
+                        return Err("unknown field constructor field".into());
+                    }
                 }
                 p["fieldRefs"] = json!(fields);
             }
@@ -1838,6 +1979,12 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
         }
     }
     let original_paths = original.decl_paths;
+    let mut source_model = model.clone();
+    for file in &mut source_model.files {
+        for decl in &mut file.declarations {
+            guard_decl(decl, "file")?;
+        }
+    }
     let mut paths = BTreeSet::new();
     for f in &mut model.files {
         if f.path.is_empty()
@@ -1859,6 +2006,31 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
         }
     }
     crate::resolve_cpp(&mut model)?;
+    fn collect_active(decls: &[Decl], path: &str, active: &mut BTreeMap<(String, usize), Decl>) {
+        for d in decls {
+            active.insert((path.to_owned(), d.span.start), d.clone());
+            collect_active(&d.params, path, active);
+            collect_active(&d.children, path, active);
+        }
+    }
+    fn merge_active(decls: &mut [Decl], path: &str, active: &BTreeMap<(String, usize), Decl>) {
+        for d in decls {
+            if let Some(resolved) = active.get(&(path.to_owned(), d.span.start)) {
+                d.ty = resolved.ty.clone();
+                d.parents = resolved.parents.clone();
+                d.throws = resolved.throws.clone();
+            }
+            merge_active(&mut d.params, path, active);
+            merge_active(&mut d.children, path, active);
+        }
+    }
+    let mut active = BTreeMap::new();
+    for file in &model.files {
+        collect_active(&file.declarations, &file.path, &mut active);
+    }
+    for file in &mut source_model.files {
+        merge_active(&mut file.declarations, &file.path, &active);
+    }
     fn collect_kinds(decls: &[Decl], scope: &str, kinds: &mut BTreeMap<String, String>) {
         for d in decls {
             let name = format!("{scope}.{}", d.name);
@@ -1903,6 +2075,7 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
     check_literal_types(&model)?;
     let mut b = Builder::new();
     b.decl_paths = original_paths.clone();
+    b.active_decls = active.keys().cloned().collect();
     fn index_decls(decls: &[Decl], scope: &str, out: &mut BTreeMap<String, Decl>) {
         for d in decls {
             let name = format!("{scope}.{}", d.name);
@@ -1927,7 +2100,7 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
         b.placeholders.insert(name.clone(), comment);
     }
     b.basic()?;
-    for f in &model.files {
+    for f in &source_model.files {
         let head = f.package.split('.').map(str::to_owned).collect::<Vec<_>>();
         b.current_file = f.path.clone();
         let mut index = 0;
@@ -1935,15 +2108,17 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
             b.alloc(d, &head, &[], &mut index, None)?;
         }
     }
-    let dropped_paths: BTreeSet<String> = original_paths
-        .values()
-        .map(|(full, _)| full.clone())
-        .filter(|full| !b.refs.contains_key(full))
-        .collect();
-    // Filtered JVM models restore a bare lookup key when the first declaration
-    // of a name was removed but a numbered declaration remains.
+    // Active references resolve against retained declarations, but the model's
+    // raw referenceMap remains the loader's original, unfiltered index.
+    for (key, (full, _)) in &original_paths {
+        if active.contains_key(key) {
+            if let Some(value) = b.refs.get(full) {
+                b.active_refs.insert(full.clone(), value.clone());
+            }
+        }
+    }
     let aliases: Vec<_> = b
-        .refs
+        .active_refs
         .iter()
         .filter_map(|(key, value)| {
             key.split_once(':')
@@ -1951,12 +2126,12 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
         })
         .collect();
     for (base, value) in aliases {
-        b.refs.entry(base).or_insert(value);
+        b.active_refs.entry(base).or_insert(value);
     }
     let mut top = Vec::new();
     let mut aux = Vec::new();
     let mut files = BTreeMap::new();
-    for f in &model.files {
+    for f in &source_model.files {
         let head = f.package.split('.').map(str::to_owned).collect::<Vec<_>>();
         b.imports = f.imports.clone();
         b.current_file = f.path.clone();
@@ -1977,32 +2152,10 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
     indexed.retain(|_, v| {
         let i = v["$ref"].as_str().unwrap()[1..].parse::<usize>().unwrap() - 1;
         let node = &b.nodes[i];
-        if node["class"]
+        !node["class"]
             .as_str()
             .unwrap()
             .ends_with(".LimeLambdaParameter")
-        {
-            return false;
-        }
-        let Some(path_id) = node["properties"]["path"]["$ref"].as_str() else {
-            return true;
-        };
-        let path_index = path_id[1..].parse::<usize>().unwrap() - 1;
-        let path = &b.nodes[path_index]["properties"];
-        let head = path["head"].as_array().unwrap();
-        let tail = path["tail"].as_array().unwrap();
-        for length in 0..tail.len() {
-            let parent = head
-                .iter()
-                .chain(tail.iter().take(length))
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(".");
-            if dropped_paths.contains(&parent) {
-                return false;
-            }
-        }
-        true
     });
     b.set(&root,json!({"auxiliaryElements":aux,"fileNameMap":files,"referenceMap":indexed,"topElements":top}));
     // Derive type views by chasing alias edges; all targets come from this graph.
@@ -2046,8 +2199,13 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
                 .ok_or("invalid alias reference")?;
             let k = r[1..].parse::<usize>().map_err(|_| "invalid reference")? - 1;
             target = b.nodes[k]["properties"]["type"].clone();
+            if target.is_null() {
+                break;
+            }
         }
-        b.overlays.entry(id).or_insert_with(|| json!({}))["actualType"] = target;
+        if !target.is_null() {
+            b.overlays.entry(id).or_insert_with(|| json!({}))["actualType"] = target;
+        }
     }
     // These are absent getter names on the admitted model classes. The backend
     // derives its computed views separately; a stored property always wins.

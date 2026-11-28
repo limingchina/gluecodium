@@ -418,7 +418,19 @@ fn property_filter_keeps_getter_and_filters_setter() {
         .find(|n| n["class"].as_str().unwrap().ends_with("LimeProperty"))
         .unwrap();
     assert!(prop["properties"]["getter"].is_object());
-    assert!(prop["properties"]["setter"].is_null());
+    // The job keeps the original accessor; generation filters the setter.
+    assert!(prop["properties"]["setter"].is_object());
+    let files = cpp_adapter::generate(
+        &model(source),
+        "../gluecodium/src/main/resources/templates",
+        &options,
+    )
+    .unwrap();
+    let header = files
+        .iter()
+        .find(|f| f.path.ends_with("Service.h"))
+        .unwrap();
+    assert!(!header.contents.contains("set_value"));
 }
 
 #[test]
@@ -472,7 +484,7 @@ fn filtered_overloads_keep_loader_disambiguators_and_reference_visibility() {
     let refs = root["properties"]["referenceMap"].as_object().unwrap();
     assert!(refs.contains_key("sample.Api.use:1"));
     assert!(refs.contains_key("sample.Api.use"));
-    assert!(!refs.contains_key("sample.Api.use.kept:1"));
+    assert!(refs.contains_key("sample.Api.use.kept:1"));
     assert!(!refs.contains_key("sample.Api.use.kept"));
     let (_, warnings) = cpp_adapter::generate_with_diagnostics(
         &m,
@@ -490,7 +502,7 @@ fn filtered_overloads_keep_loader_disambiguators_and_reference_visibility() {
     let root = nodes.iter().find(|n| n["id"] == root_id).unwrap();
     let refs = root["properties"]["referenceMap"].as_object().unwrap();
     assert!(refs.contains_key("sample.Api.use.kept"));
-    assert!(!refs.contains_key("sample.Api.use:1"));
+    assert!(refs.contains_key("sample.Api.use:1"));
 }
 
 #[test]
@@ -498,16 +510,156 @@ fn filtered_field_constructors_keep_original_disambiguator() {
     let source = "package sample\nstruct Data {\nvalue: Int\n@EnableIf(\"Missing\")\nfield constructor(value)\nfield constructor()\n}\n";
     let value = job(source).unwrap();
     let nodes = value["snapshot"]["nodes"].as_array().unwrap();
-    let ctor = nodes
+    let suffixes: Vec<_> = nodes
         .iter()
-        .find(|n| {
+        .filter(|n| {
             n["class"]
                 .as_str()
                 .unwrap()
                 .ends_with("LimeFieldConstructor")
         })
+        .map(|ctor| {
+            let path = ctor["properties"]["path"]["$ref"].as_str().unwrap();
+            nodes.iter().find(|n| n["id"] == path).unwrap()["properties"]["disambiguator"]
+                .as_str()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(suffixes, ["0", "1"]);
+}
+
+#[test]
+fn original_dropped_container_and_unresolved_values_are_preserved() {
+    let source = "package sample\n@EnableIf(\"missing\")\nclass Named {\nstruct Skipped {\na: Absent = { 1, [Missing.Value] }\nb: List<Int> = [1, Missing.Value]\nc: Absent = Missing.Value\n}\n}\nclass Named { fun kept() }\n";
+    let m = model(source);
+    let value = cpp_adapter::build_job(&m, &Options::default()).unwrap();
+    let nodes = value["snapshot"]["nodes"].as_array().unwrap();
+    let root_id = value["snapshot"]["root"]["$ref"].as_str().unwrap();
+    let root = nodes.iter().find(|n| n["id"] == root_id).unwrap();
+    assert_eq!(
+        root["properties"]["topElements"].as_array().unwrap().len(),
+        2
+    );
+    assert!(nodes.iter().any(|n| n["class"]
+        .as_str()
+        .unwrap()
+        .ends_with("LimeAmbiguousConstantRef")
+        && n["properties"]["element"].is_null()
+        && n["properties"]["relativePath"].is_array()));
+    assert!(nodes.iter().any(|n| n["class"]
+        .as_str()
+        .unwrap()
+        .ends_with("LimePositionalTypeRef")
+        && n["properties"]["type"].is_null()
+        && n["properties"]["parentTypeRef"].is_object()));
+    let files = cpp_adapter::generate(
+        &m,
+        "../gluecodium/src/main/resources/templates",
+        &Options::default(),
+    )
+    .unwrap();
+    assert!(files
+        .iter()
+        .any(|f| f.path.ends_with("Named.h") && f.contents.contains("kept(")));
+}
+
+#[test]
+fn after_construction_target_is_lazy_for_cpp_generation() {
+    let m = model("package sample\nclass Named {\n@AfterConstruction(\"missing(this)\")\nconstructor make()\n}\n");
+    let value = cpp_adapter::build_job(&m, &Options::default()).unwrap();
+    let nodes = value["snapshot"]["nodes"].as_array().unwrap();
+    let call = nodes
+        .iter()
+        .find(|n| {
+            n["class"]
+                .as_str()
+                .unwrap()
+                .ends_with("LimeLazyFunctionCall")
+        })
         .unwrap();
-    let path = ctor["properties"]["path"]["$ref"].as_str().unwrap();
-    let path = nodes.iter().find(|n| n["id"] == path).unwrap();
-    assert_eq!(path["properties"]["disambiguator"], "1");
+    assert!(call["properties"]["element"].is_null());
+    assert_eq!(
+        call["properties"]["elementFullName"],
+        "sample.Named.missing"
+    );
+    assert!(cpp_adapter::generate(
+        &m,
+        "../gluecodium/src/main/resources/templates",
+        &Options::default()
+    )
+    .is_ok());
+}
+
+#[test]
+fn removed_field_constructor_preserves_lazy_unknown_field_reference() {
+    let m = model("package sample\n@EnableIf(\"missing\")\nstruct Hidden {\nvalue: Int\nfield constructor(absent)\n}\nclass Visible {}\n");
+    let value = cpp_adapter::build_job(&m, &Options::default()).unwrap();
+    let nodes = value["snapshot"]["nodes"].as_array().unwrap();
+    let reference = nodes
+        .iter()
+        .find(|n| n["class"].as_str().unwrap().ends_with("LimeLazyFieldRef"))
+        .unwrap();
+    assert!(reference["properties"]["element"].is_null());
+    assert_eq!(reference["properties"]["fieldName"], "absent");
+    assert!(reference["properties"]["structTypeRef"].is_object());
+    assert!(cpp_adapter::generate(
+        &m,
+        "../gluecodium/src/main/resources/templates",
+        &Options::default()
+    )
+    .is_ok());
+}
+
+#[test]
+fn removed_value_preserves_lazy_unknown_positional_enumerator() {
+    let m = model("package sample\n@EnableIf(\"missing\")\nstruct Hidden { value: Absent = Absent(2) }\nclass Visible {}\n");
+    let value = cpp_adapter::build_job(&m, &Options::default()).unwrap();
+    let nodes = value["snapshot"]["nodes"].as_array().unwrap();
+    let reference = nodes
+        .iter()
+        .find(|n| {
+            n["class"]
+                .as_str()
+                .unwrap()
+                .ends_with("LimePositionalEnumeratorRef")
+        })
+        .unwrap();
+    assert!(reference["properties"]["element"].is_null());
+    assert_eq!(reference["properties"]["index"], 2);
+    assert!(cpp_adapter::generate(
+        &m,
+        "../gluecodium/src/main/resources/templates",
+        &Options::default()
+    )
+    .is_ok());
+}
+
+#[test]
+fn duplicate_container_filter_preserves_original_ownership_and_output() {
+    let m = model("package sample\n@EnableIf(\"missing\")\nclass Named { fun stale() }\nclass Named { fun kept() }\n");
+    let value = cpp_adapter::build_job(&m, &Options::default()).unwrap();
+    let nodes = value["snapshot"]["nodes"].as_array().unwrap();
+    let root_id = value["snapshot"]["root"]["$ref"].as_str().unwrap();
+    let root = nodes.iter().find(|n| n["id"] == root_id).unwrap();
+    let refs = root["properties"]["referenceMap"].as_object().unwrap();
+    for name in [
+        "sample.Named",
+        "sample.Named:1",
+        "sample.Named.stale",
+        "sample.Named.kept",
+    ] {
+        assert!(
+            refs.contains_key(name),
+            "missing original declaration {name}"
+        );
+    }
+    let files = cpp_adapter::generate(
+        &m,
+        "../gluecodium/src/main/resources/templates",
+        &Options::default(),
+    )
+    .unwrap();
+    let header = files.iter().find(|f| f.path.ends_with("Named.h")).unwrap();
+    assert!(header.contents.contains("kept("));
+    assert!(!header.contents.contains("stale("));
 }
