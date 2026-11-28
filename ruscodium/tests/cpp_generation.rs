@@ -1157,3 +1157,99 @@ fn filtering_first_overload_drops_its_ambiguous_parameter_scope() {
         .iter()
         .any(|warning| warning.contains("use.kept:1")));
 }
+
+#[test]
+fn overloaded_container_children_require_one_actual_indexed_owner() {
+    let mut job: Value = serde_json::from_slice(
+        &fs::read("tests/cpp-generation-fixtures/duplicate-container-nested.json").unwrap(),
+    )
+    .unwrap();
+    let files = generate(TEMPLATES, &job).unwrap();
+    let header = files
+        .iter()
+        .find(|file| file.path.ends_with("review/Holder.h"))
+        .unwrap();
+    assert!(header
+        .contents
+        .contains("struct _GLUECODIUM_CPP_EXPORT Nested"));
+    let root = job["snapshot"]["root"]["$ref"].as_str().unwrap().to_owned();
+    let roots = node_mut(&mut job, &root)["properties"]["topElements"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let first = roots[0]["$ref"].as_str().unwrap();
+    let second = roots[1]["$ref"].as_str().unwrap();
+    let nested = node_mut(&mut job, second)["properties"]["structs"][0].clone();
+    node_mut(&mut job, first)["properties"]["structs"]
+        .as_array_mut()
+        .unwrap()
+        .push(nested);
+    assert!(generate(TEMPLATES, &job).is_err());
+}
+
+#[test]
+fn unresolved_exception_edges_in_filtered_declarations_are_not_dereferenced() {
+    let source = "package sample\nenum Code { GOOD, BAD }\nexception Failure(Code)\ninterface Service { fun run(): Int throws Failure }\n";
+    let model = ruscodium::Model {
+        schema_version: 1,
+        files: vec![ruscodium::parse("input.lime", source, false).unwrap()],
+    };
+    let base = ruscodium::cpp_adapter::build_job(&model, &Default::default()).unwrap();
+    for kind in ["function", "exception"] {
+        let mut job = base.clone();
+        let declaration = if kind == "function" {
+            node_id(&job, "LimeFunction", "run")
+        } else {
+            node_id(&job, "LimeException", "Failure")
+        };
+        let attrs = node_mut(&mut job, &declaration)["properties"]["attributes"]["$ref"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        node_mut(&mut job, &attrs)["properties"]["attributes"] =
+            json!({"ENABLE_IF":{"TAG":"active"}});
+        if kind == "exception" {
+            let function = node_id(&job, "LimeFunction", "run");
+            let function_attrs = node_mut(&mut job, &function)["properties"]["attributes"]["$ref"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            node_mut(&mut job, &function_attrs)["properties"]["attributes"] =
+                json!({"ENABLE_IF":{"TAG":"active"}});
+        }
+        let reference = if kind == "function" {
+            let thrown = node_mut(&mut job, &declaration)["properties"]["thrownType"]["$ref"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            node_mut(&mut job, &thrown)["properties"]["typeRef"]["$ref"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        } else {
+            node_mut(&mut job, &declaration)["properties"]["errorType"]["$ref"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let node = node_mut(&mut job, &reference);
+        node["class"] = json!("com.here.gluecodium.model.lime.LimeAmbiguousTypeRef");
+        let props = node["properties"].as_object_mut().unwrap();
+        props.remove("elementFullName");
+        props.insert("element".into(), Value::Null);
+        props.insert("type".into(), Value::Null);
+        props.insert("relativePath".into(), json!(["Missing"]));
+        props.insert("parentPaths".into(), json!([]));
+        props.insert("imports".into(), json!([]));
+        if let Some(overlay) = job
+            .get_mut("property_overlays")
+            .and_then(|o| o.get_mut(&declaration))
+            .and_then(Value::as_object_mut)
+        {
+            overlay.remove("exception");
+        }
+        assert!(generate(TEMPLATES, &job).is_ok(), "filtered {kind}");
+        job["options"]["tags"] = json!(["active"]);
+        assert!(generate(TEMPLATES, &job).is_err(), "retained {kind}");
+    }
+}

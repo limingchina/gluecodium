@@ -981,6 +981,17 @@ fn validate_graph(graph: &Graph, job: &Job) -> Result<(), String> {
         .values()
         .map(|v| ref_id(v).map(str::to_owned))
         .collect::<Result<_, _>>()?;
+    let mut numbered_parents = BTreeMap::<String, Vec<&Value>>::new();
+    for (name, value) in references {
+        if let Some((base, suffix)) = name.rsplit_once(':') {
+            if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
+                numbered_parents
+                    .entry(base.to_owned())
+                    .or_default()
+                    .push(value);
+            }
+        }
+    }
     let mut owners = BTreeSet::new();
     for item in roots.iter().chain(&auxiliary) {
         let id = ref_id(item)?;
@@ -1072,9 +1083,6 @@ fn validate_graph(graph: &Graph, job: &Job) -> Result<(), String> {
                 parent.push(':');
                 parent.push_str(suffix);
             }
-            let parent_value = references
-                .get(&parent)
-                .ok_or_else(|| format!("missing parent {parent}"))?;
             let collection = match kind {
                 "LimeClass" => "classes",
                 "LimeInterface" => "interfaces",
@@ -1092,12 +1100,47 @@ fn validate_graph(graph: &Graph, job: &Job) -> Result<(), String> {
                 "LimeParameter" | "LimeLambdaParameter" => "parameters",
                 _ => return Err(format!("unsupported indexed declaration {kind}")),
             };
+            let mut candidates = BTreeMap::new();
+            if let Some(value) = references.get(&parent) {
+                candidates.insert(ref_id(value)?.to_owned(), value);
+            }
+            // Overloaded containers share an ambiguous path. A child path
+            // names that path, while its actual owner can be any one of the
+            // numbered containers in the original model.
+            if !matches!(kind, "LimeParameter" | "LimeLambdaParameter") {
+                for value in numbered_parents.get(&parent).into_iter().flatten() {
+                    candidates.insert(ref_id(value)?.to_owned(), value);
+                }
+            }
+            if candidates.is_empty() {
+                return Err(format!("missing parent {parent}"));
+            }
+            let mut owners = Vec::new();
+            for value in candidates.values() {
+                let node = graph
+                    .nodes
+                    .get(ref_id(value)?)
+                    .ok_or("missing parent node")?;
+                if node.properties.contains_key(collection)
+                    && array(graph, value, collection)?.contains(element)
+                {
+                    owners.push(*value);
+                }
+            }
+            if owners.len() > 1 {
+                return Err(format!("indexed declaration {name} has multiple parents"));
+            }
+            let parent_value = owners
+                .first()
+                .copied()
+                .or_else(|| references.get(&parent))
+                .ok_or_else(|| format!("missing parent {parent}"))?;
             let stale_overloads = kind == "LimeFunction"
                 && array(graph, parent_value, collection)?.is_empty()
                 && references.keys().any(|candidate| {
                     candidate.starts_with(&format!("{parent}.")) && candidate.contains(':')
                 });
-            if !array(graph, parent_value, collection)?.contains(element) && !stale_overloads {
+            if owners.is_empty() && !stale_overloads {
                 return Err(format!(
                     "indexed declaration {name} is absent from its parent"
                 ));
@@ -1382,7 +1425,7 @@ fn validate_graph(graph: &Graph, job: &Job) -> Result<(), String> {
             let reference = field(graph, &v, "errorType")?;
             let target = field(graph, &reference, "type")?;
             if field(graph, &reference, "isNullable")? != json!(false)
-                || !is_type(class(graph, &target)?)
+                || (!target.is_null() && !is_type(class(graph, &target)?))
             {
                 return Err("invalid exception payload".into());
             }
@@ -1393,8 +1436,9 @@ fn validate_graph(graph: &Graph, job: &Job) -> Result<(), String> {
                 let reference = field(graph, &thrown, "typeRef")?;
                 let target = field(graph, &reference, "type")?;
                 if field(graph, &reference, "isNullable")? != json!(false)
-                    || class(graph, &target)? != "LimeException"
-                    || !all_references.contains(ref_id(&target)?)
+                    || (!target.is_null()
+                        && (class(graph, &target)? != "LimeException"
+                            || !all_references.contains(ref_id(&target)?)))
                 {
                     return Err("unsupported throwing function".into());
                 }
