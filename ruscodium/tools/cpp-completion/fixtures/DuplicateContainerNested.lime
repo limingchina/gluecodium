@@ -1,0 +1,13 @@
+package review
+
+@EnableIf("Missing")
+@Cpp("Dropped")
+class Holder {}
+
+class Holder {
+    struct Nested { value: Int }
+}
+
+interface Consumer {
+    fun read(): Holder.Nested
+}
