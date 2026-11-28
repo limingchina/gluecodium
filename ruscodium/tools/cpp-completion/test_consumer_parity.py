@@ -59,6 +59,10 @@ class StrictParityTests(unittest.TestCase):
         self.b['generated_sha256']['0.cpp']='different'
         with self.assertRaises(ValueError):self.verify()
 
+    def test_agreeing_but_stale_compiled_file_hashes_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'functional oracle'):
+            m.verify_compiled_tree({'0.cpp': 'fresh'}, self.a, self.b)
+
 
 class RuntimeInventoryTests(unittest.TestCase):
     def setUp(self):
