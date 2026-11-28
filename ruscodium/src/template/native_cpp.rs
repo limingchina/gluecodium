@@ -133,23 +133,22 @@ impl NativeCppResolver {
             config: &config,
             parents: &empty,
         };
-        let indexed: Option<BTreeSet<String>> = graph.raw_comments.as_ref().and_then(|_| {
+        let reference_map = graph.raw_comments.as_ref().and_then(|_| {
             let root = graph.root.as_ref().and_then(reference)?;
-            let map = graph
+            graph
                 .nodes
                 .get(root)?
                 .properties
                 .get("referenceMap")?
-                .as_object()?;
-            Some(
-                map.values()
-                    .filter_map(reference)
-                    .map(str::to_owned)
-                    .collect(),
-            )
+                .as_object()
         });
+        let indexed: Option<BTreeSet<&str>> =
+            reference_map.map(|map| map.values().filter_map(reference).collect());
         for (id, node) in &graph.nodes {
-            if indexed.as_ref().is_some_and(|ids| !ids.contains(id)) {
+            if indexed
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(id.as_str()))
+            {
                 continue;
             }
             if node.properties.contains_key("attributes")
@@ -157,10 +156,29 @@ impl NativeCppResolver {
                 && node.properties.contains_key("path")
             {
                 let value = serde_json::json!({"$ref": id});
-                parents
-                    .entry(ctx.path(&value)?)
-                    .or_default()
-                    .push(id.clone());
+                let path = ctx.path(&value)?;
+                // After filtering duplicate declarations, the unsuffixed key
+                // can identify a surviving owner with its original suffix.
+                // Descendant paths still use the unsuffixed owner.
+                if !path.disambiguator.is_empty() {
+                    let name = path
+                        .head
+                        .iter()
+                        .chain(&path.tail)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    if reference_map
+                        .and_then(|map| map.get(&name))
+                        .and_then(reference)
+                        == Some(id.as_str())
+                    {
+                        let mut alias = path.clone();
+                        alias.disambiguator.clear();
+                        parents.entry(alias).or_default().push(id.clone());
+                    }
+                }
+                parents.entry(path).or_default().push(id.clone());
             }
         }
         Ok(Self {
