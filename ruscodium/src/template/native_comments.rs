@@ -106,6 +106,60 @@ fn trim(s: &str) -> &str {
 /// masked characters only affect parser decisions; offsets and rendered bytes
 /// always refer to the original source.
 fn commonmark_view(text: &str) -> std::borrow::Cow<'_, str> {
+    fn container(prefix: &str) -> Option<(usize, usize)> {
+        let mut rest = prefix.trim_start_matches([' ', '\t']);
+        let mut quotes = 0;
+        while let Some(after) = rest.strip_prefix('>') {
+            quotes += 1;
+            rest = after.trim_start_matches([' ', '\t']);
+        }
+        let marker = rest.trim();
+        if marker.is_empty() {
+            return Some((quotes, 0));
+        }
+        let digits = marker.bytes().take_while(u8::is_ascii_digit).count();
+        let valid = matches!(marker, "-" | "+" | "*")
+            || (digits > 0
+                && digits + 1 == marker.len()
+                && matches!(marker.as_bytes()[digits], b'.' | b')'));
+        valid.then_some((quotes, marker.len() + 1))
+    }
+    fn content(line: &str, quotes: usize, item_indent: usize) -> Option<&str> {
+        let mut rest = if quotes == 0 && item_indent > 0 {
+            line
+        } else {
+            line.trim_start_matches([' ', '\t'])
+        };
+        for index in 0..quotes {
+            rest = rest.strip_prefix('>')?;
+            if index + 1 < quotes {
+                rest = rest.trim_start_matches([' ', '\t']);
+            } else if rest.starts_with([' ', '\t']) {
+                rest = &rest[1..];
+            }
+        }
+        if item_indent > 0 {
+            // Tabs expand to four-column stops in CommonMark containers.
+            let mut columns = 0usize;
+            let mut consumed = 0;
+            for ch in rest.chars() {
+                if !matches!(ch, ' ' | '\t') || columns >= item_indent {
+                    break;
+                }
+                columns = if ch == '\t' {
+                    (columns / 4 + 1) * 4
+                } else {
+                    columns + 1
+                };
+                consumed += ch.len_utf8();
+            }
+            if columns < item_indent {
+                return None;
+            }
+            rest = &rest[consumed..];
+        }
+        Some(rest.trim())
+    }
     let mut view = std::borrow::Cow::Borrowed(text);
     loop {
         let rejected: Vec<_> = Parser::new(&view)
@@ -145,6 +199,10 @@ fn commonmark_view(text: &str) -> std::borrow::Cow<'_, str> {
         let Some(delimiter) = source.find("]:") else {
             continue;
         };
+        let line_start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+        let Some((quotes, item_indent)) = container(&text[line_start..range.start]) else {
+            continue;
+        };
         let Some(end) = text[range.end..].find('\n') else {
             continue;
         };
@@ -154,7 +212,9 @@ fn commonmark_view(text: &str) -> std::borrow::Cow<'_, str> {
         let mut remaining = &text[range.end + end + 1..];
         while !remaining.is_empty() {
             let end = remaining.find('\n').unwrap_or(remaining.len());
-            let line = remaining[..end].trim();
+            let Some(line) = content(&remaining[..end], quotes, item_indent) else {
+                break;
+            };
             if line.is_empty() {
                 break;
             }
@@ -319,6 +379,12 @@ pub(crate) fn format_with_diagnostics(
     for (range, value) in replacements.into_iter().rev() {
         rewritten.replace_range(range, &value);
     }
+    let reference_view = commonmark_view(&rewritten);
+    let reference_labels: BTreeSet<String> = Parser::new(&reference_view)
+        .reference_definitions()
+        .iter()
+        .map(|(label, _)| label.to_owned())
+        .collect();
     let heading_specs = quoted_setext_specs(&rewritten);
     rewritten = normalize_comment_gaps(&normalize_block_boundaries(&rewritten));
     let quote_code_tail = quote_code_end_content(&rewritten);
@@ -334,7 +400,7 @@ pub(crate) fn format_with_diagnostics(
         rewritten.replace_range(start.., &tail);
     }
     rewritten = normalize_quoted_setext(&rewritten, &heading_specs);
-    rewritten = normalize_quote_pending_blocks(&rewritten);
+    rewritten = normalize_quote_pending_blocks(&rewritten, &reference_labels);
     let diagnostics = missing
         .into_iter()
         .map(|name| DocWarning {
@@ -475,7 +541,7 @@ fn normalize_quoted_setext(text: &str, specs: &[Option<(usize, Option<String>)>]
 
 /// Flexmark keeps the current quote prefix on pending blank lines after a
 /// reference or a terminal HTML block.
-fn normalize_quote_pending_blocks(text: &str) -> String {
+fn normalize_quote_pending_blocks(text: &str, original_references: &BTreeSet<String>) -> String {
     let view = commonmark_view(text);
     let mut quotes = Vec::new();
     let mut html = Vec::new();
@@ -501,7 +567,10 @@ fn normalize_quote_pending_blocks(text: &str) -> String {
     }
     let mut edits = Vec::new();
     let parser = Parser::new(&view);
-    for (_, definition) in parser.reference_definitions().iter() {
+    for (label, definition) in parser.reference_definitions().iter() {
+        if !original_references.contains(label) {
+            continue;
+        }
         let range = &definition.span;
         if !quotes
             .iter()
@@ -2518,6 +2587,27 @@ mod tests {
         .unwrap();
         assert_eq!(multiline, "[Foo]: /url\nmore\n====\n\n[Foo]");
         assert_eq!(warnings.len(), 2);
+        for nested in [
+            "> [Foo]: /url\n> ===\n> [Foo]",
+            "- [Foo]: /url\n  ===\n  [Foo]",
+            "> - [Foo]: /url\n>   ===\n>   [Foo]",
+        ] {
+            let (_, warnings) =
+                format_with_diagnostics(nested, "review.Api", &BTreeMap::new(), false).unwrap();
+            assert_eq!(warnings.len(), 2, "{nested:?}");
+            assert!(format_with_diagnostics(nested, "review.Api", &BTreeMap::new(), true).is_err());
+        }
+        assert_eq!(
+            format_with_diagnostics(
+                "> [Foo]: /url\n> ===\n> [Foo]",
+                "review.Api",
+                &BTreeMap::new(),
+                false
+            )
+            .unwrap()
+            .0,
+            "> [Foo]: /url\n> >>>>>>>>>>>\n>\n> [Foo]"
+        );
         assert_eq!(
             format_with_references("[Foo]: /url\n\n===\n[Foo]", "review.Api", &names, true)
                 .unwrap(),
