@@ -16,18 +16,19 @@ files before attempting export. Both runners pin their native executables and
 record before/after source, template, tool and JVM jar hashes and git identity.
 A run exits nonzero if an acceptance case fails or source identity changes.
 
-With Java 17 and the Rust toolchain active, build the native executable and
-`cpp_inventory` and `cpp_completion_inventory` examples, then run:
+With Java 17 and the Rust toolchain active, run from a clean checkout:
 
 ```sh
 ruscodium/tools/cpp-completion/check \
-  --native ruscodium/target/release/ruscodium \
-  --snapshot-inventory ruscodium/target/release/examples/cpp_inventory \
-  --lime-inventory ruscodium/target/release/examples/cpp_completion_inventory \
   --gtest-source /workspace/.cpp-test-tools/googletest \
   --capture /tmp/new-empty-cpp-completion \
-  --revision "$(git rev-parse HEAD)" --native-compiler "$(rustc --version)"
+  --revision "$(git rev-parse HEAD)"
 ```
+
+The driver builds the release CLI and both inventory examples with the locked
+Cargo dependencies in the capture directory. It records the compiler, build
+command and executable hashes in `native-build.json` and checks that both
+comparisons test those executables.
 
 The driver also runs the retained M15 enum-exception oracle, the pinned
 652-example CommonMark formatter comparison and 25 additional mixed

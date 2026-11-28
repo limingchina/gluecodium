@@ -2,8 +2,18 @@
 """Run the complete C++ parity, formatter and strict/runtime consumer gates."""
 import argparse, json, os, subprocess
 from pathlib import Path
-from provenance import identity
+from provenance import ROOT, digest, identity
 HERE=Path(__file__).resolve().parent
+def binary_hashes(report):
+ return {Path(path).name:value for path,value in report['binaries_sha256'].items()}
+
+
+def verify_built_binaries(build, smoke, functional):
+ expected=binary_hashes(build)
+ if binary_hashes(smoke)!=expected or binary_hashes(functional)!=expected:
+  raise ValueError('tested binaries differ from fresh release build')
+
+
 def verify_coherence(smoke,functional,revision):
  for label,report in (('smoke',smoke),('functional',functional)):
   before=report['source_identity_before']
@@ -16,8 +26,7 @@ def verify_coherence(smoke,functional,revision):
    raise ValueError(label+' relevant source tree is dirty')
  if smoke['source_identity_before']!=functional['source_identity_before']:
   raise ValueError('smoke and functional source identities differ')
- def binaries(report):return {Path(path).name:value for path,value in report['binaries_sha256'].items()}
- if binaries(smoke)!=binaries(functional):raise ValueError('smoke and functional binaries differ')
+ if binary_hashes(smoke)!=binary_hashes(functional):raise ValueError('smoke and functional binaries differ')
 def verify_aggregate(before,after,smoke,functional,markdown,m15,revision):
  verify_coherence(smoke,functional,revision)
  if before!=after or before!=smoke['source_identity_before']:
@@ -49,18 +58,62 @@ def verify_aggregate(before,after,smoke,functional,markdown,m15,revision):
   case=m15['cases'][name]
   if len(case['files'])!=count or case['consumer_compiled_and_ran']!=(name in ('baseline','owners','default','custom')):
    raise ValueError('M15 files or consumers incomplete: '+name)
+def build_native(capture, revision, before):
+    if before["git_head"] != revision or before["git_status"]:
+        raise ValueError("build requires the requested revision and a clean checkout")
+    crate = ROOT / "ruscodium"
+    target = capture / "cargo-target"
+    command = [
+        "cargo", "build", "--offline", "--locked", "--release",
+        "--target-dir", str(target), "--bin", "ruscodium",
+        "--example", "cpp_inventory", "--example", "cpp_completion_inventory",
+    ]
+    compiler = subprocess.check_output(["rustc", "-Vv"], cwd=crate, text=True)
+    subprocess.run(command, cwd=crate, check=True)
+    after = identity()
+    if after != before:
+        raise ValueError("source identity changed during release build")
+
+    release = target / "release"
+    binaries = {
+        "native": release / "ruscodium",
+        "snapshot-inventory": release / "examples/cpp_inventory",
+        "lime-inventory": release / "examples/cpp_completion_inventory",
+    }
+    report = {
+        "revision": revision,
+        "working_directory": str(crate),
+        "command": command,
+        "rustc": compiler,
+        "binaries_sha256": {str(path): digest(path) for path in binaries.values()},
+    }
+    (capture / "native-build.json").write_text(json.dumps(report, indent=2) + "\n")
+    return binaries, report
+
+
 def main():
  p=argparse.ArgumentParser(description=__doc__)
- for name in ('native','snapshot-inventory','lime-inventory','gtest-source','capture'):p.add_argument('--'+name,required=True,type=Path)
- p.add_argument('--revision',required=True);p.add_argument('--native-compiler',required=True);p.add_argument('--jobs',default='2');args=p.parse_args();capture=args.capture.resolve()
+ for name in ('gtest-source','capture'):p.add_argument('--'+name,required=True,type=Path)
+ p.add_argument('--revision',required=True);p.add_argument('--jobs',default='2');args=p.parse_args();capture=args.capture.resolve()
  if capture.exists() and any(capture.iterdir()):raise SystemExit('capture must be empty')
- capture.mkdir(parents=True,exist_ok=True);aggregate_before=identity();common=['--native',args.native.resolve(),'--snapshot-inventory',args.snapshot_inventory.resolve(),'--lime-inventory',args.lime_inventory.resolve(),'--revision',args.revision,'--native-compiler',args.native_compiler];statuses=[]
+ capture.mkdir(parents=True,exist_ok=True)
+ aggregate_before=identity()
+ try:
+  binaries, build_report=build_native(capture,args.revision,aggregate_before)
+ except (OSError,ValueError,subprocess.CalledProcessError) as error:
+  raise SystemExit(f'native release build: {error}') from error
+ common=['--revision',args.revision,'--native-compiler',build_report['rustc'].splitlines()[0]]
+ for name, path in binaries.items():
+  common.extend(['--'+name,path])
+ statuses=[]
  def call(label,argv):
   result=subprocess.run([str(x) for x in argv]);statuses.append((label,result.returncode))
  for name,program in [('smoke','run'),('functional','functional-check')]:call(name,[HERE/program,*common,'--capture',capture/name,'--report',capture/(name+'.json')])
  try:
   smoke=json.loads((capture/'smoke.json').read_text());functional_report=json.loads((capture/'functional.json').read_text())
-  verify_coherence(smoke,functional_report,args.revision);statuses.append(('frozen-source-coherence',0))
+  verify_coherence(smoke,functional_report,args.revision)
+  verify_built_binaries(build_report,smoke,functional_report)
+  statuses.append(('frozen-source-coherence',0))
  except (OSError,ValueError,KeyError) as error:
   print('frozen-source-coherence:',error,flush=True);statuses.append(('frozen-source-coherence',1))
  call('markdown',[HERE/'markdown-check','--capture',capture/'markdown','--report',capture/'markdown.json'])

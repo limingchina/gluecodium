@@ -12,6 +12,11 @@ class CoherenceTests(unittest.TestCase):
   self.a={'source_identity_before':identity,'source_identity_after':copy.deepcopy(identity),'source_identity_unchanged':True,'native_revision':'abc','binaries_sha256':{'/smoke/ruscodium':'a','/smoke/cpp_inventory':'b'}}
   self.b=copy.deepcopy(self.a);self.b['binaries_sha256']={'/functional/ruscodium':'a','/functional/cpp_inventory':'b'}
  def test_matching_frozen_runs(self):module.verify_coherence(self.a,self.b,'abc')
+ def test_agreeing_but_stale_binaries_rejected(self):
+  build={'binaries_sha256':{'/build/ruscodium':'fresh','/build/cpp_inventory':'b'}}
+  module.verify_coherence(self.a,self.b,'abc')
+  with self.assertRaisesRegex(ValueError,'fresh release build'):
+   module.verify_built_binaries(build,self.a,self.b)
  def test_different_binary_rejected(self):
   self.b['binaries_sha256']['/functional/ruscodium']='other'
   with self.assertRaises(ValueError):module.verify_coherence(self.a,self.b,'abc')
