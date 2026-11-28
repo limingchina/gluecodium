@@ -663,3 +663,45 @@ fn duplicate_container_filter_preserves_original_ownership_and_output() {
     assert!(header.contents.contains("kept("));
     assert!(!header.contents.contains("stale("));
 }
+
+#[test]
+fn duplicate_filtered_type_references_preserve_original_loader_target() {
+    let source = "package sample\n@EnableIf(\"missing\")\n@Cpp(\"OldClass\")\nclass Thing {}\n@Cpp(\"NewClass\")\nclass Thing { constructor make() }\ninterface User { fun use(value: Thing): Thing }\n";
+    let files = cpp_adapter::generate(
+        &model(source),
+        "../gluecodium/src/main/resources/templates",
+        &Options::default(),
+    )
+    .unwrap();
+    let user = files.iter().find(|f| f.path.ends_with("User.h")).unwrap();
+    assert!(user.contents.contains("::sample::OldClass"));
+    let class = files
+        .iter()
+        .find(|f| f.path.ends_with("NewClass.h"))
+        .unwrap();
+    assert!(class.contents.contains("::sample::OldClass"));
+    let implementation = files
+        .iter()
+        .find(|f| f.path.ends_with("NewClass.cpp"))
+        .unwrap();
+    assert!(implementation.contents.contains("OldClass.h"));
+}
+
+#[test]
+fn duplicate_filtered_struct_constructor_remaps_its_field_refs() {
+    let source = "package sample\n@EnableIf(\"missing\")\nstruct Data { value: Int }\nstruct Data {\nvalue: Int\nfield constructor(value)\n}\n";
+    let value = job(source).unwrap();
+    let nodes = value["snapshot"]["nodes"].as_array().unwrap();
+    let field_ref = nodes
+        .iter()
+        .find(|n| n["class"].as_str().unwrap().ends_with("LimeLazyFieldRef"))
+        .unwrap();
+    assert_eq!(field_ref["properties"]["fieldName"], "value");
+    assert!(field_ref["properties"]["structTypeRef"].is_object());
+    assert!(cpp_adapter::generate(
+        &model(source),
+        "../gluecodium/src/main/resources/templates",
+        &Options::default()
+    )
+    .is_ok());
+}

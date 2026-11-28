@@ -718,14 +718,11 @@ impl Builder {
                     .filter(|n| !n.is_empty())
                 {
                     let ty = if name == "this" {
-                        let target = (if self.current_active {
-                            &self.active_refs
-                        } else {
-                            &self.refs
-                        })
-                        .get(&owner)
-                        .ok_or("@AfterConstruction missing owner")?
-                        .clone();
+                        let target = self
+                            .refs
+                            .get(&owner)
+                            .ok_or("@AfterConstruction missing owner")?
+                            .clone();
                         let attrs = self.attr(None)?;
                         self.node("LimeLazyTypeRef", json!({"attributes":attrs,"element":target,"elementFullName":owner,"isNullable":false,"type":target}))
                     } else {
@@ -921,7 +918,7 @@ impl Builder {
                 .insert(v["$ref"].as_str().unwrap().into(), json!({"actualType":v}));
             v
         } else if let Some(resolved) = &t.resolved {
-            self.active_refs
+            self.refs
                 .get(resolved)
                 .ok_or("missing resolved type")?
                 .clone()
@@ -934,15 +931,16 @@ impl Builder {
             return Err("unresolved type".into());
         };
         let a = self.attributes(&t.annotations)?;
-        let kind = if t.builtin {
-            "LimeDirectTypeRef"
+        if t.builtin {
+            Ok(self.node(
+                "LimeDirectTypeRef",
+                json!({"attributes":a,"element":target,"isNullable":t.nullable,"type":target}),
+            ))
         } else {
-            "LimeAmbiguousTypeRef"
-        };
-        Ok(self.node(
-            kind,
-            json!({"attributes":a,"element":target,"isNullable":t.nullable,"type":target}),
-        ))
+            let (parents, imports) = self.lazy_context(false);
+            let relative = t.name.split('.').collect::<Vec<_>>();
+            Ok(self.node("LimeAmbiguousTypeRef", json!({"attributes":a,"element":target,"isNullable":t.nullable,"type":target,"relativePath":relative,"parentPaths":parents,"imports":imports})))
+        }
     }
     fn alloc(
         &mut self,
@@ -1626,15 +1624,15 @@ impl Builder {
                         .cloned()
                         .collect::<Vec<_>>()
                         .join(".");
-                    let target = if self.current_active {
-                        self.active_refs[&owner].clone()
-                    } else {
-                        self.refs[&owner].clone()
-                    };
+                    let target = self
+                        .refs
+                        .get(&owner)
+                        .ok_or("missing constructor owner")?
+                        .clone();
                     let a = self.attr(None)?;
                     self.node(
-                        "LimeAmbiguousTypeRef",
-                        json!({"attributes":a,"element":target,"isNullable":false,"type":target}),
+                        "LimeLazyTypeRef",
+                        json!({"attributes":a,"element":target,"elementFullName":owner,"isNullable":false,"type":target}),
                     )
                 } else if let Some(t) = &d.ty {
                     self.type_ref(t)?
@@ -1895,33 +1893,19 @@ impl Builder {
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(".");
-                let target = if self.current_active {
-                    self.active_refs[&owner].clone()
-                } else {
-                    self.refs[&owner].clone()
-                };
+                let target = self
+                    .refs
+                    .get(&owner)
+                    .ok_or("missing field constructor owner")?
+                    .clone();
                 let a = self.attr(None)?;
                 p["structRef"]=self.node("LimeLazyTypeRef",json!({"attributes":a,"element":target,"elementFullName":owner,"isNullable":false,"type":target}));
                 let mut fields = Vec::new();
                 for param in &d.params {
                     let key = format!("{owner}.{}", param.name);
-                    let f = (if self.current_active {
-                        &self.active_refs
-                    } else {
-                        &self.refs
-                    })
-                    .get(&key)
-                    .cloned();
+                    let f = self.refs.get(&key).cloned();
                     let a = self.attributes(&param.annotations)?;
-                    if let Some(f) = f {
-                        fields.push(
-                            self.node("LimeLazyFieldRef", json!({"attributes":a,"element":f})),
-                        );
-                    } else if !self.current_active {
-                        fields.push(self.node("LimeLazyFieldRef", json!({"attributes":a,"element":null,"structTypeRef":p["structRef"],"fieldName":param.name})));
-                    } else {
-                        return Err("unknown field constructor field".into());
-                    }
+                    fields.push(self.node("LimeLazyFieldRef", json!({"attributes":a,"element":f,"structTypeRef":p["structRef"],"fieldName":param.name})));
                 }
                 p["fieldRefs"] = json!(fields);
             }
@@ -2034,7 +2018,7 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
     fn collect_kinds(decls: &[Decl], scope: &str, kinds: &mut BTreeMap<String, String>) {
         for d in decls {
             let name = format!("{scope}.{}", d.name);
-            kinds.insert(name.clone(), d.kind.clone());
+            kinds.entry(name.clone()).or_insert_with(|| d.kind.clone());
             collect_kinds(&d.children, &name, kinds);
         }
     }
@@ -2079,7 +2063,7 @@ pub fn build_job(model: &Model, options: &Options) -> Result<Value, String> {
     fn index_decls(decls: &[Decl], scope: &str, out: &mut BTreeMap<String, Decl>) {
         for d in decls {
             let name = format!("{scope}.{}", d.name);
-            out.insert(name.clone(), d.clone());
+            out.entry(name.clone()).or_insert_with(|| d.clone());
             index_decls(&d.children, &name, out);
         }
     }
