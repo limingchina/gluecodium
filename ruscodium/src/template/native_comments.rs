@@ -308,6 +308,7 @@ pub(crate) fn format_with_diagnostics(
         rewritten.replace_range(start.., &tail);
     }
     rewritten = normalize_quoted_setext(&rewritten, &heading_specs);
+    rewritten = normalize_quote_pending_blocks(&rewritten);
     let diagnostics = missing
         .into_iter()
         .map(|name| DocWarning {
@@ -441,6 +442,89 @@ fn normalize_quoted_setext(text: &str, specs: &[Option<(usize, Option<String>)>]
                 }
             }
             ordinal += 1;
+        }
+    }
+    apply_edits(text, edits)
+}
+
+/// Flexmark keeps the current quote prefix on pending blank lines after a
+/// reference or a terminal HTML block.
+fn normalize_quote_pending_blocks(text: &str) -> String {
+    let view = commonmark_view(text);
+    let mut quotes = Vec::new();
+    let mut html = Vec::new();
+    let mut stack = Vec::new();
+    for (event, range) in Parser::new(&view).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if matches!(tag, Tag::BlockQuote(_)) {
+                    quotes.push(range.clone());
+                }
+                if matches!(tag, Tag::HtmlBlock)
+                    && matches!(stack.last(), Some(pulldown_cmark::TagEnd::BlockQuote(_)))
+                {
+                    html.push(range.clone());
+                }
+                stack.push(tag.to_end());
+            }
+            Event::End(_) => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    let mut edits = Vec::new();
+    let parser = Parser::new(&view);
+    for (_, definition) in parser.reference_definitions().iter() {
+        let range = &definition.span;
+        if !quotes
+            .iter()
+            .any(|quote| quote.start <= range.start && range.end <= quote.end)
+        {
+            continue;
+        }
+        let line_start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+        let prefix = text[line_start..range.start].trim_end();
+        if !prefix.contains('>') || !prefix.chars().all(|c| matches!(c, '>' | ' ' | '\t')) {
+            continue;
+        }
+        let end = text[range.end..]
+            .find('\n')
+            .map_or(text.len(), |n| range.end + n + 1);
+        if end == text.len() {
+            edits.push((end..end, format!("\n{prefix}")));
+        } else {
+            let next_end = text[end..].find('\n').map_or(text.len(), |n| end + n);
+            let next = &text[end..next_end];
+            if next.trim() == prefix.trim() {
+                continue;
+            }
+            if next.trim().is_empty() {
+                edits.push((end..next_end, prefix.to_owned()));
+            } else {
+                edits.push((end..end, format!("{prefix}\n")));
+            }
+        }
+    }
+    for quote in &quotes {
+        if quote.end >= text.len()
+            || !html
+                .iter()
+                .any(|block| block.end == quote.end && block.start >= quote.start)
+        {
+            continue;
+        }
+        let line_start = text[..quote.start].rfind('\n').map_or(0, |n| n + 1);
+        let marker = text[line_start..]
+            .chars()
+            .take_while(|c| matches!(c, '>' | ' ' | '\t'))
+            .collect::<String>();
+        let marker = marker.trim_end();
+        if !marker.contains('>') {
+            continue;
+        }
+        if text[quote.end..].starts_with('\n') {
+            edits.push((quote.end..quote.end + 1, format!("{marker}\n")));
         }
     }
     apply_edits(text, edits)
@@ -2227,6 +2311,18 @@ mod tests {
             format("> alpha\n> ---\n\nsecond\n===").unwrap(),
             "> alpha\n  >>>>>\n\nsecond\n======"
         );
+    }
+
+    #[test]
+    fn emits_pending_quoted_reference_and_html_block_prefixes() {
+        assert_eq!(format("> [a]: /a").unwrap(), "> [a]: /a\n>");
+        assert_eq!(format("> [a]: /a\n> text").unwrap(), "> [a]: /a\n>\n> text");
+        assert_eq!(format(">> [a]: /a").unwrap(), ">> [a]: /a\n>>");
+        assert_eq!(
+            format("> <div>\n> foo\n\nbar").unwrap(),
+            "> <div>\n> foo\n>\nbar"
+        );
+        assert_eq!(format("> <div>\n> foo").unwrap(), "> <div>\n> foo");
     }
 
     #[test]
