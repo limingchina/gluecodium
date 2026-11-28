@@ -102,12 +102,39 @@ fn trim(s: &str) -> &str {
     s.trim_matches(kotlin_space)
 }
 
-/// Flexmark gives setext headings priority over reference definitions when
-/// their lines form a single uninterrupted paragraph. Pulldown consumes the
-/// definition first. Mask only the definition delimiter in the parse view;
-/// byte offsets and the original source remain unchanged for rendering.
+/// Preserve Flexmark's block precedence in the CommonMark parse view. The
+/// masked characters only affect parser decisions; offsets and rendered bytes
+/// always refer to the original source.
 fn commonmark_view(text: &str) -> std::borrow::Cow<'_, str> {
-    let parser = Parser::new(text);
+    let mut view = std::borrow::Cow::Borrowed(text);
+    loop {
+        let rejected: Vec<_> = Parser::new(&view)
+            .into_offset_iter()
+            .filter_map(|(event, range)| {
+                if !matches!(
+                    event,
+                    Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(_)))
+                ) || text.as_bytes().get(range.start) != Some(&b'~')
+                {
+                    return None;
+                }
+                let line = text[range.start..].split('\n').next().unwrap_or("");
+                let opening = line.bytes().take_while(|b| *b == b'~').count();
+                line[opening..].contains('~').then_some(range.start)
+            })
+            .collect();
+        if rejected.is_empty() {
+            break;
+        }
+        let masked = view.to_mut();
+        for position in rejected {
+            masked.replace_range(position..position + 1, "_");
+        }
+    }
+    // Flexmark gives setext headings priority over reference definitions when
+    // their lines form one uninterrupted paragraph. Pulldown consumes the
+    // definition first, so mask its colon in the parsing view.
+    let parser = Parser::new(&view);
     let mut delimiters = Vec::new();
     for (_, definition) in parser.reference_definitions().iter() {
         let range = definition.span.clone();
@@ -146,14 +173,13 @@ fn commonmark_view(text: &str) -> std::borrow::Cow<'_, str> {
             remaining = &remaining[end + 1..];
         }
     }
-    if delimiters.is_empty() {
-        return std::borrow::Cow::Borrowed(text);
+    if !delimiters.is_empty() {
+        let masked = view.to_mut();
+        for position in delimiters {
+            masked.replace_range(position..position + 1, "!");
+        }
     }
-    let mut bytes = text.as_bytes().to_vec();
-    for position in delimiters {
-        bytes[position] = b'!';
-    }
-    std::borrow::Cow::Owned(String::from_utf8(bytes).expect("ASCII delimiter preserves UTF-8"))
+    view
 }
 
 pub(crate) fn selected(graph: &Graph, value: &Value) -> Result<Option<String>, String> {
@@ -2269,6 +2295,11 @@ mod tests {
             "```\naaa\n```\n```"
         );
         assert_eq!(format("> bar\n>\nbaz").unwrap(), "> bar\n\nbaz");
+        assert_eq!(
+            format("~~~ aa ``` ~~~\nfoo\n~~~").unwrap(),
+            "~~~ aa ``` ~~~\nfoo\n\n~~~\n~~~"
+        );
+        assert_eq!(format("~~~ a ` b\nfoo\n~~~").unwrap(), "~~~a ` b\nfoo\n~~~");
     }
 
     #[test]
