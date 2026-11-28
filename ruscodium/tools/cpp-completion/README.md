@@ -3,7 +3,8 @@
 The smoke runner discovers every upstream smoke directory and captures the real
 JVM C++ generator's full file paths, bytes, and MAIN/COMMON source sets. It
 checks at least 49 total directories, 38 with C++ references and both expected
-strict-validation failures; the other eleven receive explicit JVM outcomes.
+strict-validation failures. It also compares both Rust paths against fresh JVM
+output for each successfully validated scenario without stored C++ references.
 The functional runner captures all 45 C++ feature groups as one coherent model
 with 115 LIME sources, plus the custom naming model and focused regression
 fixtures. Both compare the complete JVM output against native snapshot and

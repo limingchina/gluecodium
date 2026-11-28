@@ -59,8 +59,11 @@ def main():
             if (out/'manifest.json').exists():row['jvm_source_sets']=read(out/'manifest.json')['files'];row['jvm_files_sha256']=tree(out/'files')
             if jvm.returncode:
                 row.update(status='jvm_or_export_failure' if ref else 'observed_jvm_failure',diagnostic=jvm.stderr[-4000:]);rows.append(row);print(name,row['status'],flush=True);continue
-            if not ref:
-                row['status']='observed_jvm_success';rows.append(row);print(name,row['status'],flush=True);continue
+            if not ref and not row.get('validation_valid'):
+                row['status']='observed_jvm_validation_failure'
+                rows.append(row)
+                print(name,row['status'],flush=True)
+                continue
             job=read(out/'job.json');row['job_sha256']=sha(out/'job.json');expected=row['jvm_files_sha256'];sets=row['jvm_source_sets']
             snap=run([native,'generate-cpp','--job',out/'job.json','--templates',TEMPLATES,'--output',out/'snapshot-files'])
             if snap.returncode:row['snapshot']={'status':'failure','diagnostic':snap.stderr[-4000:]}
@@ -89,5 +92,5 @@ def main():
        'java_version':run([java,'-version']).stderr.strip(),'binaries_sha256':{str(x):sha(x) for x in (native,snap_inv,lime_inv)},'templates_sha256':tree(TEMPLATES),'rows':rows}
     if args.mode=='functional':report['inventory']=read(capture/'inventory/functional-inventory.json')
     write(args.report,report)
-    if before!=after or any(r['status'] not in ('match','observed_jvm_success','observed_jvm_failure') for r in rows):raise SystemExit(1)
+    if before!=after or any(r['status'] not in ('match','observed_jvm_validation_failure','observed_jvm_failure') for r in rows):raise SystemExit(1)
 if __name__=='__main__':main()
