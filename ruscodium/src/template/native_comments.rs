@@ -293,6 +293,7 @@ pub(crate) fn format_with_diagnostics(
     for (range, value) in replacements.into_iter().rev() {
         rewritten.replace_range(range, &value);
     }
+    let heading_specs = quoted_setext_specs(&rewritten);
     rewritten = normalize_comment_gaps(&normalize_block_boundaries(&rewritten));
     let quote_code_tail = quote_code_end_content(&rewritten);
     rewritten = normalize_refdefs(&normalize_quotes(&normalize_misc(&normalize_loose_lists(
@@ -306,6 +307,7 @@ pub(crate) fn format_with_diagnostics(
         let start = rewritten.rfind('\n').map_or(0, |n| n + 1);
         rewritten.replace_range(start.., &tail);
     }
+    rewritten = normalize_quoted_setext(&rewritten, &heading_specs);
     let diagnostics = missing
         .into_iter()
         .map(|name| DocWarning {
@@ -314,6 +316,134 @@ pub(crate) fn format_with_diagnostics(
         })
         .collect();
     Ok((trim(&rewritten).to_owned(), diagnostics))
+}
+
+// Flexmark's setext closing-marker sequence includes enclosing quote prefixes.
+fn quoted_setext_specs(text: &str) -> Vec<Option<(usize, Option<String>)>> {
+    let view = commonmark_view(text);
+    fn strip(s: &str) -> &str {
+        let mut i = s.len() - s.trim_start_matches([' ', '\t']).len();
+        while s.as_bytes().get(i) == Some(&b'>') {
+            i += 1;
+            while matches!(s.as_bytes().get(i), Some(b' ' | b'\t')) {
+                i += 1;
+            }
+        }
+        &s[i..]
+    }
+    enum Kind {
+        Quote,
+        Item(usize),
+        Other,
+    }
+    struct Frame {
+        kind: Kind,
+        range: std::ops::Range<usize>,
+    }
+    let mut frames = Vec::<Frame>::new();
+    let mut out = Vec::new();
+    for (event, range) in Parser::new(&view).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if matches!(tag, Tag::Heading { .. }) {
+                    let raw = text[range.clone()].trim_end_matches('\n');
+                    let mut lines = raw.rsplit('\n');
+                    let last = lines.next().unwrap_or("");
+                    let previous = lines.next();
+                    let marker = strip(last).trim();
+                    let is_setext = previous.is_some()
+                        && !marker.is_empty()
+                        && (marker.chars().all(|c| c == '=') || marker.chars().all(|c| c == '-'));
+                    let has_quote = frames.iter().any(|f| matches!(f.kind, Kind::Quote));
+                    if has_quote && is_setext {
+                        let width = strip(previous.unwrap()).trim().encode_utf16().count();
+                        let mut prefix = String::new();
+                        let mut run = 0usize;
+                        for frame in &frames {
+                            match frame.kind {
+                                Kind::Quote => run += 1,
+                                Kind::Item(w) => {
+                                    if run > 0 {
+                                        prefix.push_str(&">".repeat(run));
+                                        prefix.push(' ');
+                                        run = 0;
+                                    }
+                                    prefix.push_str(&" ".repeat(w));
+                                }
+                                Kind::Other => {}
+                            }
+                        }
+                        if run > 0 {
+                            prefix.push_str(&">".repeat(run));
+                            prefix.push(' ');
+                        }
+                        let mut changed = false;
+                        for frame in frames.iter().rev() {
+                            if frame.range.end < range.end
+                                || !text[range.end..frame.range.end]
+                                    .chars()
+                                    .all(|c| c.is_whitespace() || c == '>')
+                            {
+                                break;
+                            }
+                            if matches!(frame.kind, Kind::Quote) {
+                                if let Some(pos) = prefix.rfind('>') {
+                                    prefix.replace_range(pos..pos + 1, " ");
+                                    changed = true;
+                                }
+                            }
+                        }
+                        out.push(Some((width, changed.then_some(prefix))));
+                    } else {
+                        out.push(None);
+                    }
+                }
+                let kind = match tag {
+                    Tag::BlockQuote(_) => Kind::Quote,
+                    Tag::Item => {
+                        let tail = &text[range.start..];
+                        let d = tail.bytes().take_while(u8::is_ascii_digit).count();
+                        Kind::Item(if d > 0 { d + 2 } else { 2 })
+                    }
+                    _ => Kind::Other,
+                };
+                frames.push(Frame { kind, range });
+            }
+            Event::End(_) => {
+                frames.pop();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+fn normalize_quoted_setext(text: &str, specs: &[Option<(usize, Option<String>)>]) -> String {
+    let view = commonmark_view(text);
+    let mut ordinal = 0;
+    let mut edits = Vec::new();
+    for (event, range) in Parser::new(&view).into_offset_iter() {
+        if matches!(event, Event::Start(Tag::Heading { .. })) {
+            if let Some(Some((width, terminal))) = specs.get(ordinal) {
+                let end = text[..range.end].trim_end_matches('\n').len();
+                let start = text[..end].rfind('\n').map_or(0, |n| n + 1);
+                let line = &text[start..end];
+                let marker = line
+                    .char_indices()
+                    .rev()
+                    .take_while(|(_, c)| *c == '-' || *c == '=')
+                    .last()
+                    .map(|(i, _)| i);
+                if let Some(marker) = marker {
+                    let prefix = terminal
+                        .clone()
+                        .unwrap_or_else(|| line[..marker].to_owned());
+                    edits.push((start..end, format!("{prefix}{}", ">".repeat(*width))));
+                }
+            }
+            ordinal += 1;
+        }
+    }
+    apply_edits(text, edits)
 }
 
 fn normalize_block_boundaries(input: &str) -> String {
@@ -848,7 +978,12 @@ fn normalize_list_leading_blocks(text: &str) -> String {
                                             && range.end < text.len()
                                             && !text[range.end..].starts_with('\n')
                                         {
-                                            edits.push((range.end..range.end, "\n".into()));
+                                            let separator = if item.quote_prefix.is_empty() {
+                                                "\n".to_owned()
+                                            } else {
+                                                format!("{}\n", item.quote_prefix.trim_end())
+                                            };
+                                            edits.push((range.end..range.end, separator));
                                         }
                                     } else if matches!(tag, Tag::Paragraph)
                                         && gap.matches('\n').count() == 1
@@ -2078,6 +2213,19 @@ mod tests {
         assert_eq!(
             format("Foo *bar\nbaz*\t\n====").unwrap(),
             "Foo *bar\nbaz*\n===="
+        );
+    }
+
+    #[test]
+    fn formats_quoted_setext_headings_with_their_container_prefix() {
+        assert_eq!(format("> alpha\n> ---").unwrap(), "> alpha\n  >>>>>");
+        assert_eq!(
+            format("> - alpha\n>   -----\n> - b").unwrap(),
+            "> - \n>\n>   alpha\n>   >>>>>\n>\n> - b"
+        );
+        assert_eq!(
+            format("> alpha\n> ---\n\nsecond\n===").unwrap(),
+            "> alpha\n  >>>>>\n\nsecond\n======"
         );
     }
 
