@@ -22,7 +22,7 @@ The JVM oracle exports the private ordered `LimeComment.taggedSections` field
 through a narrowly scoped, checked reflection adapter. These are raw model facts,
 not formatted output. Those captured snapshots and allowed getter views come
 from the JVM frontend. The separate [native adapter](FRONTEND_ADAPTER.md)
-constructs raw comments from its bounded native source parser; the two paths
+constructs raw comments from the native source parser; the two paths
 share the same backend formatter.
 
 Rust derives three different views. Raw `isEmpty` tests whether every section's
@@ -32,28 +32,22 @@ referenced comments, and applies Kotlin's trimming rules at each expansion.
 Comment predicates check the selected text and the upstream exclusion rules.
 Thus a Java-only comment can be globally nonempty yet supply no C++ text.
 
-The formatter admits plain Unicode prose, paragraphs and measured newline and
-spacing behavior. It preserves soft line breaks and does not wrap long lines.
-Markdown/link processing remains guarded, including emphasis, code, headings,
-lists, tables, HTML, documentation references and unproved control/whitespace
-forms. Guards apply after platform selection and placeholder expansion. A plain
-comment cannot bypass them by importing a formatted answer. Raw exclusion,
-function/parameter/return documentation, property documentation and constructor
-comments use the unchanged upstream C++ templates.
+The native formatter processes Markdown and resolves documentation references
+against the surrounding LIME scope and the configured C++ names. It reports
+unresolved links as warnings or errors according to the `DocLinks` setting.
+The unchanged C++ templates format exclusion, function, parameter, return,
+throws, property and constructor comments.
 
-Admission is intentionally conservative: characters such as underscores,
-asterisks, brackets, backticks, angle brackets, braces, ampersands, backslashes,
-hashes, tildes and vertical bars reject even where they could be literal prose.
-Controls other than LF and measured tab cases are rejected. Trailing tabs,
-paragraph-initial code indentation and paragraph-final hard breaks before a
-blank line are also guarded. These restrictions describe the currently proven
-formatter profile, not the complete Markdown grammar.
+The [completion oracle](tools/cpp-completion/README.md) compares native
+formatting directly with the JVM's Flexmark formatter. The suite includes the
+652 CommonMark examples, 25 mixed container probes, and full generated-file
+comparisons. The [M16 checklist](TASKS.md#m16--p1c-completion-finish-the-native-c-generator-port)
+tracks the remaining byte differences.
 
 Missing or malformed raw records, invalid placeholder references, cycles and
 excessive expansion fail before output writes. Expansion is bounded by depth
 and size (128 levels and 1 MiB of selected text), with memoization for repeated
-placeholder references. Other existing
-unsupported model features remain rejected. Write-phase I/O failures retain the
+placeholder references. Write-phase I/O failures retain the
 limitations documented in [GENERATION.md](GENERATION.md).
 
 The [documentation oracle](tools/cpp-generation-oracle/README.md) compares
@@ -66,5 +60,4 @@ The three fixtures contain 63 complete output files: 23 in the focused job and
 20 in each upstream-file job, including all eighteen helper/export files per
 job. All paths, source sets and UTF-8 bytes are compared.
 The [smoke inventory](tools/cpp-smoke-matrix/README.md) reports complete-group
-results separately from these per-file cases. Full Markdown, scoped documentation
-links and complete native frontend/documentation parity remain future work.
+results separately from these per-file cases. The completion oracle extends those earlier checks to the broader C++ corpus.

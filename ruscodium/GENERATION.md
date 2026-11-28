@@ -1,4 +1,4 @@
-# Guarded native C++ whole-file generation
+# Native C++ whole-file generation
 
 `ruscodium generate-cpp --job FILE --templates DIR --output DIR` consumes a
 version-1 or version-2 `gluecodium.cpp-generation-job` JSON object. The library
@@ -9,7 +9,7 @@ outputs. An I/O failure during writing can leave a partial update. Existing
 unrelated files are retained. The earlier `-generators cpp` preview is a separate
 backend and does not consume this job format.
 
-For native LIME input, use [`compile-cpp`](FRONTEND_ADAPTER.md). Its bounded
+For native LIME input, use [`compile-cpp`](FRONTEND_ADAPTER.md). Its
 adapter constructs a version-2 job from the Rust model and calls this same
 generator, without importing a JVM snapshot or invoking Java.
 
@@ -18,16 +18,13 @@ Both versions accept `schema`, `version`, `snapshot`, optional
 `raw_comments`, a complete map of raw ordered comment sections, and forbids
 comment `isEmpty` overlays. Version 1 rejects this field. See
 [DOCUMENTATION.md](DOCUMENTATION.md) for the exact boundary and formatting subset.
-Options are
-`root_namespace` and `internal_namespace` arrays, `export`, `export_common`,
-and nullable `copyright_header`. Namespace defaults are empty; export defaults
-to `_GLUECODIUM_CPP`, common export to the main export, and copyright to null.
-Identifier components and macros use ASCII C++ identifier spelling. The
-snapshot must contain the full `LimeModel`, main and auxiliary roots, reference
-map, enclosing declarations, and builtin types. Only the stored field shapes
-listed in `validate_snapshot_shape` are admitted. Contexts, output inventories,
-includes, replay hooks, resolved C++ names, and selected templates are not job
-inputs.
+Options include root and internal namespaces, export macros, copyright text,
+active tags, C++ name rules, and documentation warnings. They use the same
+generator settings as [`compile-cpp`](FRONTEND_ADAPTER.md). The snapshot carries
+the `LimeModel`, main and auxiliary roots, reference map, ownership and builtin
+types. Validation checks raw graph shapes and declaration identities. Jobs
+cannot supply selected templates, render contexts, generated file inventories,
+include decisions or replay hooks.
 
 The measured getter overlay boundary comes from the JVM reference-model oracle
 in `tools/cpp-generation-oracle`, using Kotlin frontend getters. Permitted views
@@ -42,35 +39,19 @@ raw graph facts; it does not use overlays as precomputed C++ names or generator
 decisions. Version 1 retains measured comment emptiness because the reference
 snapshot does not expose private comment text; nonempty placeholders, excluded
 or nonempty comments and unavailable empty-comment views fail its preflight.
-Version 2 derives comment views natively from the raw sections and supports the
-bounded documentation subset. In both versions, an external descriptor,
-inheritance, unsupported exception/throws shapes, unknown attribute or unknown model class fails
-preflight. Repeated mapped C++ method and property-accessor names are also
-rejected until the upstream overload validator is ported. The sole accepted
-attribute is `@Cpp(Name)` with an identifier value.
-Absences are restricted to the measured lookup-fallback names in the validator;
-these do not authorize injecting generator context. The native renderer also
-supplies verified absent lexical names for its own header and property partials.
+Version 2 derives comment views from the raw sections. Absences are restricted
+to specific lookup fallback names. The generator supplies its own lexical
+fallbacks for header and property partials.
 
-For accepted inputs, classes/interfaces, structs, enumerations, aliases and
-lambdas use upstream template selection and file ownership; classes/interfaces,
-structs and enums have a header and implementation, while aliases and lambdas
-have headers. Direct nonnullable enum-backed exceptions can be declared at top
-level or nested in supported containers; ordinary synchronous functions can
-throw them. Exception-only roots emit no file. Error enum categories are
-selected from exception declarations in main roots and nested types, including
-unused exceptions; auxiliary exceptions do not independently select categories,
-and auxiliary roots produce no files. Enum/exception aliases in these positions,
-non-enum payloads, throwing constructors, accessors and lambdas, async, and
-throws documentation are rejected. The complete output includes the thirteen common headers, three
-common implementations, and two export headers. Header and implementation
-imports and forward declarations are derived from graph references, including
-nested types. The unchanged production templates are rendered with native name,
-predicate and sorting providers. Literal and null values are supported; other
-value variants are rejected. Type and value cases beyond the existing native
-name/control implementation are rejected when encountered, rather than replayed.
+Generation validates C++ skip attributes, applies tags and platform filtering,
+and derives C++ signatures, inherited overloads, equality behavior, error enum
+categories and external bindings from the model. File selection and ownership
+follow the upstream rules, including external and exception declarations that
+emit no header. Auxiliary roots participate in lookup without owning outputs.
+The generator derives includes and forward declarations, then renders the
+upstream headers, implementations and eighteen helper/export files.
 
-Whole-file JVM comparisons currently cover:
+The original whole-file JVM regression fixtures cover:
 
 | Fixture | Model cases | Options and output |
 | --- | --- | --- |
@@ -85,6 +66,6 @@ these combinations, not a claim of full language, frontend, ABI or platform
 backend parity. Version-2 documentation fixtures and separately loaded upstream
 files are documented in [DOCUMENTATION.md](DOCUMENTATION.md). Focused live
 exception and error-enum coverage is in [enum-errors-oracle](tools/enum-errors-oracle/).
-Equality, async, full Markdown/documentation links, filtering, custom
-naming rules, other annotations, external bindings, and unimplemented value
-variants remain outside this guarded contract.
+The [completion oracle](tools/cpp-completion/README.md) expands this comparison
+to the upstream smoke and functional models, including custom name rules and
+targeted regressions.

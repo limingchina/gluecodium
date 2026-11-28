@@ -29,60 +29,41 @@ Use `--options FILE` for a strict JSON document:
   "internal_namespace": ["acme", "detail"],
   "export": "ACME_API",
   "export_common": "ACME_COMMON",
-  "copyright_header": "Copyright 2026 Example\nAll rights reserved."
+  "copyright_header": "Copyright 2026 Example\nAll rights reserved.",
+  "tags": ["lite"],
+  "name_rules": {"field": "lower_snake_case"},
+  "werror": ["DocLinks"],
+  "strict": false,
+  "docs_placeholders": {"Product": "Example API"}
 }
 ```
 
-The five generator settings are optional. Defaults are empty namespaces,
-`_GLUECODIUM_CPP`, common export inherited from the main export, and null
-copyright. Unknown fields, unsupported schema versions and unsafe identifiers
-fail before writes. The configuration accepts no model graph, getter answers,
-render context or output inventory.
+All settings are optional. The defaults use empty namespaces, the
+`_GLUECODIUM_CPP` export macro, an inherited common export, and the upstream C++
+name rules. `tags` selects active LIME tags. `name_rules` accepts C++ property
+keys and values, and `docs_placeholders` supplies source text for named
+documentation substitutions. `werror` can promote unresolved documentation
+references to errors with `DocLinks`. The CLI reports nonfatal documentation
+warnings on stderr. `strict` enables the native strict checks exercised by the
+upstream C++ scenarios. Unknown options, unsupported schema versions and
+invalid namespace components or export identifiers fail before writes.
 
-The public library entry points are `cpp_adapter::build_job(&Model, &Options)`
-and `cpp_adapter::generate(&Model, templates, &Options)`. Generation returns
-`GeneratedFile` records with paths, source sets and contents. The adapter clones
-and validates the model, clears resolved-target caches, resolves references
-afresh and builds the complete graph required by the existing backend. This
-includes builtins, main/auxiliary membership, ownership and indexes, generic and
-nullable references, defaults, synthetic accessors and field constructors.
-Version-2 raw comment records are native facts; measured JVM getter answers are
-not inputs to this pipeline.
+The library exposes `cpp_adapter::build_job(&Model, &Options)`,
+`cpp_adapter::generate(&Model, templates, &Options)`, and
+`cpp_adapter::generate_with_diagnostics`. The last function returns generated
+files and warnings. The adapter builds the graph from source facts, validates
+imports and resolves types using the declarations available after filtering.
+The graph retains main and auxiliary ownership, overload identities, declared
+types, literal trees and raw documentation sections.
 
-The initial compatibility surface includes the existing default/custom fixtures:
-classes/interfaces, structs, enums, aliases, lambdas, synchronous members,
-properties, supported literal defaults, field constructors, nested types,
-containers, nullable references and supported `@Cpp` names. Admission remains
-guarded. Top-level and nested exceptions with direct nonnullable enum payloads
-and ordinary synchronous instance or static throwing methods are supported.
-Enum and exception aliases in these positions, non-enum payloads, throwing
-constructors, accessors and lambdas, async, inheritance, external descriptors,
-filtering, arbitrary attributes and unimplemented source/model forms fail
-explicitly. Exception declarations accept the existing bounded `@Cpp(Name)`
-annotation. Throws comments and documentation blocks remain unsupported. Type-position
-documentation is retained in `TypeRef.docs` so unsupported metadata can be
-diagnosed; the field is omitted from preview JSON when empty. Full frontend and
-canonical-model parity remain unfinished.
-
-Additional live JVM cases cover open classes, narrow interfaces, constructors,
-static and struct methods, and supported name annotations on nested types and
-members. They check byte and model compatibility. Compilation claims apply to
-the baseline consumers: integer literals containing underscores currently retain
-the JVM's spelling (for example `1_000`), which is invalid C++. That mutation
-establishes matching behavior, not successful compilation of that numeric form.
-
-Bounded source documentation is also mapped natively: ordinary `//` comments,
-platform sections, exclusion and the supported parameter/return/property/
-constructor blocks feed the existing [documentation formatter](DOCUMENTATION.md).
-The two unmodified upstream interface/lambda documentation files are acceptance
-units. Known parameter blocks are matched by the actual parameter name; an
-unmatched block follows the measured JVM behavior. Block comments, placeholders,
-type-position documentation, directly attached parameter/accessor/return-type
-documentation and unimplemented syntax remain explicit errors. Explicit `@param`
-blocks on field constructors are also rejected; their admitted parameter
-comments derive from the fields' own descriptions. The options profile has no
-placeholder configuration; the focused M11 placeholder fixture
-therefore remains a backend regression, not an admitted frontend input.
+The native path covers the upstream C++ functionality exercised by the
+[completion oracle](tools/cpp-completion/README.md). That includes classes and
+interfaces, inheritance, overloads and constructors, external bindings,
+aliases and collections, constant references and compound initializers,
+filtering, equality, async and throwing methods, and custom C++ name rules.
+The [documentation formatter](DOCUMENTATION.md) resolves scoped references
+and applies the C++ platform and placeholder options. The completion
+comparisons and remaining gaps are recorded in [TASKS.md](TASKS.md).
 
 Adaptation and all rendering finish before `write_files` starts. Input,
 configuration, model and template failures leave existing output intact and

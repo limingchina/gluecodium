@@ -25,7 +25,7 @@ The JSON has `schema_version: 1`, ordered source files, declarations, type refer
 
 | Area | Preview coverage and limitations |
 | --- | --- |
-| Syntax | All 345 tracked upstream baseline LIME files parse individually in the corpus test. Declarations, generic and nullable types, annotations, descriptors, and literals are parsed; this is not proof of grammar equivalence. The lexer accepts EOF in place of a final newline, as needed by checked-in inputs. Quoted identifiers containing dots are currently rejected because path segments are not yet represented separately. Some numeric forms, declaration context restrictions, newline placement and expression details still need stricter grammar validation. |
+| Syntax | All 345 tracked upstream baseline LIME files parse individually in the corpus test. Declarations, generic and nullable types, annotations, descriptors, and literals are parsed; this is not proof of grammar equivalence. The lexer accepts EOF in place of a final newline, as needed by checked-in inputs. Quoted identifiers, including names containing dots, are accepted. Some numeric forms, declaration context restrictions, newline placement and expression details still need stricter grammar validation. |
 | Resolution | Global and nested type lookup, explicit imports and all enclosing scopes participate in ambiguity detection. Auxiliary files resolve but are not generated. Duplicate named declarations, duplicate parameter/member names, duplicate signatures including alias equivalents, basic type arity, alias/inheritance cycles, inheritance target kinds, field constructor references, throws target kinds, direct invalid Void positions and non-nullable null defaults are checked. This is a subset of JVM validators; defaults and constant references, platform filtering is incomplete. |
 | JSON | Versioned, deterministic output for a fixed set of canonical input paths. Source paths are absolute, so output differs when inputs are located elsewhere. |
 | C++ | Experimental single `api.hpp`, using LIME package components as C++ namespaces and LIME names as identifiers. Classes/interfaces use virtual methods, virtual destructors and `shared_ptr` references; named constructors become static factory declarations. Struct fields, enums without explicit values, aliases, lambdas, ordinary properties, primitives, strings, blobs, standard containers and nullable values have standalone C++17 mappings. Top-level cross-file dependencies are ordered. No Gluecodium runtime or ABI compatibility is claimed. |
@@ -45,45 +45,24 @@ For examples of native naming and all three native providers, see the request
 conversion and unchanged `render` CLI examples in [TEMPLATES.md](TEMPLATES.md).
 This path is separate from the preview `-generators cpp` backend described above.
 
-The separate [`generate-cpp` whole-file backend](GENERATION.md) consumes a strict
-versioned job containing a full JVM reference-model snapshot and measured
-frontend getter views. It derives paths, includes, forward declarations and
-render contexts natively, with all C++ name, predicate and sorting providers
-enabled; it runs without a JVM. For its guarded comment-free subset it emits
-model headers and implementations plus all eighteen upstream common/export
-files. The default and custom JVM fixtures compare all 50 paths, source sets and
-UTF-8 file bytes, and both generated consumers compile and run under strict
-C++17 warnings. This job format is distinct from the Rust preview model and the
-`-generators cpp` API sketch. The bounded
-[native frontend adapter](FRONTEND_ADAPTER.md) builds this backend's input from
-real LIME. Full canonical-model, C++ feature and ABI parity remain future work.
+[`compile-cpp`](FRONTEND_ADAPTER.md) loads LIME and auxiliary inputs, applies
+C++ filtering and naming options, and renders the original Mustache templates.
+It supports inheritance and overloads, external bindings, compound values,
+async methods, exceptions, and native documentation processing. The
+[`generate-cpp`](GENERATION.md) command accepts a versioned reference-model
+job and uses the same generator. Both commands run without Java.
 
-Version-2 jobs add [native documentation processing](DOCUMENTATION.md) from
-ordered raw comment sections, including platform selection, placeholders,
-exclusion and a guarded plain-text formatting subset. Version-1 jobs and their
-fixtures retain their previous contract. The
-[smoke inventory](tools/cpp-smoke-matrix/README.md) records complete-scenario
-acceptance separately from the two unmodified upstream documentation files.
-Full Markdown, scoped documentation links and complete frontend/canonical-model
-parity remain future work.
+The [C++ completion oracle](tools/cpp-completion/README.md) compares both Rust
+paths with live Kotlin Gluecodium output. It covers the 49 upstream smoke
+scenarios, the coherent functional model, custom names and targeted regressions.
+It checks every emitted path, source set and byte. It also compiles and runs
+the upstream functional tests and checks Markdown formatting against the
+installed JVM formatter. The [M16 checklist](TASKS.md#m16--p1c-completion-finish-the-native-c-generator-port)
+records the remaining compatibility checks.
 
-[`compile-cpp`](FRONTEND_ADAPTER.md) provides the native LIME → Rust model →
-compatibility backend path. It accepts main/auxiliary source inputs and strict
-generator options, reconstructs the backend graph natively and renders the
-unchanged Mustache templates without Java or captured model inputs. The
-[adapter oracle](tools/frontend-adapter-oracle/README.md) compares 90 baseline
-files across default/custom inputs and two isolated upstream documentation
-files, plus model facts and live source mutations. This is the dedicated M12
-adapter slice; the snapshot-driven CLI and preview emitter remain separate.
-
-The native C++ path also supports direct enum-backed exceptions and synchronous
-throwing methods. It emits error categories, `std::error_code` and
-`Return<T, std::error_code>` through the unchanged templates. Exception
-declarations retain their model identity and produce no C++ file. The
-[enum-error oracle](tools/enum-errors-oracle/README.md) compares live JVM output
-and model facts, and compiles consumers exercising generated success and error
-results. Non-enum or aliased payloads, throwing constructors and unsupported
-metadata remain guarded; full C++ compatibility is still unfinished.
+The [adapter oracle](tools/frontend-adapter-oracle/README.md) and
+[enum-error oracle](tools/enum-errors-oracle/README.md) retain the earlier
+model projections, source mutations and strict C++ consumers as regressions.
 
 The [original performance experiment](PERFORMANCE.md) compares real Kotlin/JVM and
 release Rust C++ pipelines with matched outputs, fresh-process runtime, CPU and
