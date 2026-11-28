@@ -102,6 +102,60 @@ fn trim(s: &str) -> &str {
     s.trim_matches(kotlin_space)
 }
 
+/// Flexmark gives setext headings priority over reference definitions when
+/// their lines form a single uninterrupted paragraph. Pulldown consumes the
+/// definition first. Mask only the definition delimiter in the parse view;
+/// byte offsets and the original source remain unchanged for rendering.
+fn commonmark_view(text: &str) -> std::borrow::Cow<'_, str> {
+    let parser = Parser::new(text);
+    let mut delimiters = Vec::new();
+    for (_, definition) in parser.reference_definitions().iter() {
+        let range = definition.span.clone();
+        let source = &text[range.clone()];
+        if source.contains('\n') {
+            continue;
+        }
+        let Some(delimiter) = source.find("]:") else {
+            continue;
+        };
+        let Some(end) = text[range.end..].find('\n') else {
+            continue;
+        };
+        if !text[range.end..range.end + end].trim().is_empty() {
+            continue;
+        }
+        let mut remaining = &text[range.end + end + 1..];
+        while !remaining.is_empty() {
+            let end = remaining.find('\n').unwrap_or(remaining.len());
+            let line = remaining[..end].trim();
+            if line.is_empty() {
+                break;
+            }
+            if line.bytes().all(|b| b == b'=' || b == b'-')
+                && line.bytes().all(|b| b == line.as_bytes()[0])
+            {
+                delimiters.push(range.start + delimiter + 1);
+                break;
+            }
+            if line.starts_with(['#', '>', '`', '~', '<']) {
+                break;
+            }
+            if end == remaining.len() {
+                break;
+            }
+            remaining = &remaining[end + 1..];
+        }
+    }
+    if delimiters.is_empty() {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut bytes = text.as_bytes().to_vec();
+    for position in delimiters {
+        bytes[position] = b'!';
+    }
+    std::borrow::Cow::Owned(String::from_utf8(bytes).expect("ASCII delimiter preserves UTF-8"))
+}
+
 pub(crate) fn selected(graph: &Graph, value: &Value) -> Result<Option<String>, String> {
     let Some(raw) = &graph.raw_comments else {
         return Ok(None);
@@ -177,6 +231,7 @@ pub(crate) fn format_with_diagnostics(
     werror: bool,
 ) -> Result<(String, Vec<DocWarning>), String> {
     let text = trim(text);
+    let view = commonmark_view(text);
     let path: Vec<_> = if scope.is_empty() {
         Vec::new()
     } else {
@@ -226,7 +281,7 @@ pub(crate) fn format_with_diagnostics(
             None
         }
     };
-    for _ in Parser::new_with_broken_link_callback(text, Options::empty(), Some(&mut callback)) {}
+    for _ in Parser::new_with_broken_link_callback(&view, Options::empty(), Some(&mut callback)) {}
     if werror && !missing.is_empty() {
         return Err(format!(
             "Failed to resolve documentation reference [{}]",
@@ -263,15 +318,16 @@ pub(crate) fn format_with_diagnostics(
 
 fn normalize_block_boundaries(input: &str) -> String {
     let mut rewritten = input.to_owned();
+    let view = commonmark_view(&rewritten);
     let mut boundaries = Vec::new();
     let mut depth = 0usize;
     let mut previous_list = false;
-    let definitions: Vec<_> = Parser::new(&rewritten)
+    let definitions: Vec<_> = Parser::new(&view)
         .reference_definitions()
         .iter()
         .map(|(_, def)| def.span.clone())
         .collect();
-    for (event, range) in Parser::new(&rewritten).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 let immediately_after_definition = definitions.iter().any(|definition| {
@@ -354,10 +410,11 @@ fn normalize_block_boundaries(input: &str) -> String {
 /// HTML comments are emitted without a trailing blank-line request; the
 /// following paragraph or list resumes on the next line.
 fn normalize_comment_gaps(text: &str) -> String {
+    let view = commonmark_view(text);
     let mut depth = 0usize;
     let mut previous_comment = None;
     let mut edits = Vec::new();
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 if depth == 0 {
@@ -389,6 +446,7 @@ fn normalize_comment_gaps(text: &str) -> String {
 
 // Preserve block boundaries at their containing quote depth inside list items.
 fn normalize_quoted_item_boundaries(text: &str) -> String {
+    let view = commonmark_view(text);
     use pulldown_cmark::TagEnd;
     enum PrefixFrame {
         Quote,
@@ -429,7 +487,7 @@ fn normalize_quoted_item_boundaries(text: &str) -> String {
     let mut items = Vec::<Item>::new();
     let mut edits = Vec::new();
     let mut headings = Vec::new();
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 if matches!(tag, Tag::Item) {
@@ -505,11 +563,12 @@ fn normalize_quoted_item_boundaries(text: &str) -> String {
 
 /// Keep quote markers and sibling blocks inside their containing list item.
 fn normalize_nested_quotes(text: &str) -> String {
+    let view = commonmark_view(text);
     use pulldown_cmark::TagEnd;
     let mut stack = Vec::new();
     let mut items: Vec<bool> = Vec::new();
     let mut edits = Vec::new();
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 match tag {
@@ -561,6 +620,7 @@ fn normalize_nested_quotes(text: &str) -> String {
 /// Flexmark emits the final line of a terminal quoted indented code block
 /// without its quote prefix. Preserve the parser's decoded code indentation.
 fn quote_code_end_content(text: &str) -> Option<String> {
+    let view = commonmark_view(text);
     use pulldown_cmark::{CodeBlockKind, TagEnd};
     enum Frame {
         Quote,
@@ -570,7 +630,7 @@ fn quote_code_end_content(text: &str) -> Option<String> {
     let mut stack = Vec::<Frame>::new();
     let mut candidate: Option<(std::ops::Range<usize>, String, usize)> = None;
     let mut result = None;
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 if matches!(tag, Tag::CodeBlock(CodeBlockKind::Indented))
@@ -636,6 +696,7 @@ fn quote_code_end_content(text: &str) -> Option<String> {
 /// Put a leading block on its own line inside a list item, and join a simple
 /// continuation paragraph to an otherwise empty marker.
 fn normalize_list_leading_blocks(text: &str) -> String {
+    let view = commonmark_view(text);
     use pulldown_cmark::{CodeBlockKind, TagEnd};
     struct Item {
         marker_end: usize,
@@ -646,7 +707,7 @@ fn normalize_list_leading_blocks(text: &str) -> String {
     let mut multi_quotes = BTreeMap::<usize, usize>::new();
     let mut path = Vec::<TagEnd>::new();
     let mut active_quotes = Vec::<(usize, Vec<(TagEnd, std::ops::Range<usize>)>)>::new();
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 if matches!(path.last(), Some(TagEnd::BlockQuote(_))) {
@@ -683,7 +744,7 @@ fn normalize_list_leading_blocks(text: &str) -> String {
     let mut stack = Vec::new();
     let mut items: Vec<Option<Item>> = Vec::new();
     let mut edits = Vec::new();
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 if matches!(tag, Tag::Item) {
@@ -839,6 +900,7 @@ fn normalize_list_leading_blocks(text: &str) -> String {
 }
 
 fn normalize_blocks(text: &str) -> String {
+    let view = commonmark_view(text);
     struct List {
         indent: usize,
         next: Option<u64>,
@@ -855,13 +917,13 @@ fn normalize_blocks(text: &str) -> String {
     let mut lists: Vec<List> = Vec::new();
     let mut items: Vec<Item> = Vec::new();
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    let inline_code: Vec<_> = Parser::new(text)
+    let inline_code: Vec<_> = Parser::new(&view)
         .into_offset_iter()
         .filter_map(|(e, r)| matches!(e, Event::Code(_)).then_some(r))
         .collect();
     let mut marker_lines_with_indented_code = BTreeSet::new();
     let mut item_stack = Vec::new();
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(Tag::Item) => item_stack.push(range.start),
             Event::End(pulldown_cmark::TagEnd::Item) => {
@@ -880,7 +942,7 @@ fn normalize_blocks(text: &str) -> String {
     }
     let mut code_blocks = Vec::new();
     let mut indented: Option<(std::ops::Range<usize>, String)> = None;
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Indented)) => {
                 indented = Some((range, String::new()));
@@ -907,7 +969,7 @@ fn normalize_blocks(text: &str) -> String {
             _ => {}
         }
     }
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(Tag::Paragraph) if lists.is_empty() && quote_depth == 0 => {
                 let start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
@@ -1106,7 +1168,8 @@ fn apply_edits(text: &str, mut edits: Vec<(std::ops::Range<usize>, String)>) -> 
 }
 
 fn normalize_refdefs(text: &str) -> String {
-    let parser = Parser::new(text);
+    let view = commonmark_view(text);
+    let parser = Parser::new(&view);
     let mut edits = Vec::new();
     for (_, definition) in parser.reference_definitions().iter() {
         let range = definition.span.clone();
@@ -1145,7 +1208,7 @@ fn normalize_refdefs(text: &str) -> String {
     }
     // Flexmark groups consecutive reference definitions, including repeated
     // labels. Pulldown's reference map keeps only the first definition.
-    let protected: Vec<_> = Parser::new(text)
+    let protected: Vec<_> = Parser::new(&view)
         .into_offset_iter()
         .filter_map(|(event, range)| {
             matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock)).then_some(range)
@@ -1180,6 +1243,7 @@ fn normalize_refdefs(text: &str) -> String {
 }
 /// Reproduce Flexmark's separation of loose list items and nested lists.
 fn normalize_loose_lists(text: &str) -> String {
+    let view = commonmark_view(text);
     use pulldown_cmark::TagEnd;
     #[derive(Default)]
     struct Item {
@@ -1197,7 +1261,7 @@ fn normalize_loose_lists(text: &str) -> String {
     let mut stack = Vec::new();
     let mut active: Vec<List> = Vec::new();
     let mut lists = Vec::new();
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 match &tag {
@@ -1314,6 +1378,7 @@ fn normalize_loose_lists(text: &str) -> String {
 }
 
 fn normalize_misc(text: &str) -> String {
+    let view = commonmark_view(text);
     use pulldown_cmark::CodeBlockKind;
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut protected = Vec::new();
@@ -1322,7 +1387,7 @@ fn normalize_misc(text: &str) -> String {
     let mut quoted_items = Vec::new();
     let mut quote_depth = 0usize;
     let mut list_depth = 0usize;
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(Tag::List(_)) => list_depth += 1,
             Event::End(pulldown_cmark::TagEnd::List(_)) => {
@@ -1505,6 +1570,22 @@ fn normalize_misc(text: &str) -> String {
                             }
                             at += line.len() + 1;
                         }
+                        let underline = lines.last().unwrap();
+                        let indentation = if list_depth > 0 {
+                            &underline[..underline.len()
+                                - underline.trim_start_matches([' ', '\t']).len()]
+                        } else {
+                            ""
+                        };
+                        let width = lines[lines.len() - 2].trim().chars().count().max(3);
+                        edits.push((
+                            at..at + underline.len(),
+                            format!(
+                                "{}{}",
+                                indentation,
+                                (last.as_bytes()[0] as char).to_string().repeat(width)
+                            ),
+                        ));
                     }
                 } else if let [first, last] = lines.as_slice() {
                     let marker = last.trim();
@@ -1622,6 +1703,7 @@ fn normalize_misc(text: &str) -> String {
     apply_edits(text, edits)
 }
 fn normalize_quotes(text: &str) -> String {
+    let view = commonmark_view(text);
     // Group contiguous quote markers with item widths in lexical container order.
     #[derive(Clone)]
     enum Frame {
@@ -1630,7 +1712,7 @@ fn normalize_quotes(text: &str) -> String {
     }
     let mut frames = Vec::new();
     let mut quote_stack = 0usize;
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(Tag::BlockQuote(_)) => {
                 quote_stack += 1;
@@ -1654,7 +1736,7 @@ fn normalize_quotes(text: &str) -> String {
     let mut depth = 0usize;
     let mut list_depth = 0usize;
     let mut outside_list_depth = 0usize;
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    for (event, range) in Parser::new(&view).into_offset_iter() {
         match event {
             Event::Start(Tag::List(_)) => list_depth += 1,
             Event::End(pulldown_cmark::TagEnd::List(_)) => {
@@ -2137,6 +2219,34 @@ mod tests {
         assert_eq!(
             format_with_diagnostics("[first]", "smoke.Example", &names, true).unwrap_err(),
             warnings[0].message
+        );
+    }
+
+    #[test]
+    fn setext_headings_do_not_define_documentation_references() {
+        let names = BTreeMap::from([("review.Foo".into(), "::review::Foo".into())]);
+        let text = "[Foo]: /url\n===\n[Foo]";
+        assert_eq!(
+            format_with_references(text, "review.Api", &names, true).unwrap(),
+            "::review::Foo: /url\n===================\n\n::review::Foo"
+        );
+        let (_, warnings) =
+            format_with_diagnostics(text, "review.Api", &BTreeMap::new(), false).unwrap();
+        assert_eq!(warnings.len(), 2);
+        assert!(format_with_diagnostics(text, "review.Api", &BTreeMap::new(), true).is_err());
+        let (multiline, warnings) = format_with_diagnostics(
+            "[Foo]: /url\nmore\n===\n[Foo]",
+            "review.Api",
+            &BTreeMap::new(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(multiline, "[Foo]: /url\nmore\n====\n\n[Foo]");
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(
+            format_with_references("[Foo]: /url\n\n===\n[Foo]", "review.Api", &names, true)
+                .unwrap(),
+            "[Foo]: /url\n\n===\n[Foo]"
         );
     }
 }
