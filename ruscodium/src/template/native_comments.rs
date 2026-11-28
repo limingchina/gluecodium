@@ -316,7 +316,8 @@ pub(crate) fn format_with_diagnostics(
     names: &BTreeMap<String, String>,
     werror: bool,
 ) -> Result<(String, Vec<DocWarning>), String> {
-    let text = trim(text);
+    let repaired = normalize_evolving_list_indents(trim(text));
+    let text = repaired.as_ref();
     let view = commonmark_view(text);
     let path: Vec<_> = if scope.is_empty() {
         Vec::new()
@@ -403,6 +404,7 @@ pub(crate) fn format_with_diagnostics(
     rewritten = normalize_quoted_setext(&rewritten, &heading_specs);
     rewritten = normalize_quote_pending_blocks(&rewritten, &reference_labels);
     rewritten = normalize_terminal_atx(&rewritten, &atx_terminals);
+    rewritten = join_adjacent_nested_lists(&rewritten);
     let diagnostics = missing
         .into_iter()
         .map(|name| DocWarning {
@@ -684,6 +686,7 @@ fn normalize_block_boundaries(input: &str) -> String {
     let mut rewritten = input.to_owned();
     let view = commonmark_view(&rewritten);
     let mut boundaries = Vec::new();
+    let mut html_starts = BTreeSet::new();
     let mut depth = 0usize;
     let mut previous_list = false;
     let definitions: Vec<_> = Parser::new(&view)
@@ -722,6 +725,7 @@ fn normalize_block_boundaries(input: &str) -> String {
                     let line_start = rewritten[..range.start].rfind('\n').map_or(0, |n| n + 1);
                     if line_start > 0 && !rewritten[..line_start].ends_with("\n\n") {
                         boundaries.push(range.start);
+                        html_starts.insert(range.start);
                     }
                     let html = rewritten[range.clone()].trim_end().to_ascii_lowercase();
                     if ["</pre>", "</script>", "</style>", "?>", "]]>"]
@@ -763,7 +767,11 @@ fn normalize_block_boundaries(input: &str) -> String {
             pos
         };
         let before = rewritten[..before_pos].trim_end_matches('\n').len();
-        let after = pos + rewritten[pos..].len() - rewritten[pos..].trim_start_matches('\n').len();
+        let after = if html_starts.contains(&pos) && before_pos < pos {
+            before_pos
+        } else {
+            pos + rewritten[pos..].len() - rewritten[pos..].trim_start_matches('\n').len()
+        };
         if before > 0 && after < rewritten.len() {
             rewritten.replace_range(before..after, "\n\n");
         }
@@ -1315,6 +1323,143 @@ fn normalize_list_leading_blocks(text: &str) -> String {
     apply_edits(text, edits)
 }
 
+fn normalize_evolving_list_indents(text: &str) -> std::borrow::Cow<'_, str> {
+    #[derive(Clone, Copy)]
+    struct Marker {
+        // Byte columns for space-indented lines. Tab-indented lines stay with
+        // the normal parser and formatter.
+        quote_end: usize,
+        quotes: usize,
+        indent: usize,
+        content: usize,
+        ordered: bool,
+    }
+
+    fn marker(line: &str) -> Option<Marker> {
+        let b = line.as_bytes();
+        let mut quote_end = 0;
+        let mut quotes = 0;
+        loop {
+            let spaces = b[quote_end..]
+                .iter()
+                .take(3)
+                .take_while(|c| **c == b' ')
+                .count();
+            let marker = quote_end + spaces;
+            if b.get(marker) != Some(&b'>') {
+                break;
+            }
+            quotes += 1;
+            quote_end = marker + 1 + usize::from(b.get(marker + 1) == Some(&b' '));
+        }
+        let indent = b[quote_end..].iter().take_while(|c| **c == b' ').count();
+        let at = quote_end + indent;
+        let digits = b[at..].iter().take_while(|c| c.is_ascii_digit()).count();
+        let delimiter = *b.get(at + digits)?;
+        let valid = if digits == 0 {
+            b"-+*".contains(&delimiter)
+        } else {
+            digits <= 9 && b".)".contains(&delimiter)
+        };
+        if !valid {
+            return None;
+        }
+        let after = at + digits + 1;
+        let spaces = b[after..].iter().take_while(|c| **c == b' ').count();
+        if spaces == 0 || after + spaces == b.len() {
+            return None;
+        }
+        let padding = if spaces > 4 { 1 } else { spaces };
+        Some(Marker {
+            quote_end,
+            quotes,
+            indent,
+            content: indent + digits + 1 + padding,
+            ordered: digits != 0,
+        })
+    }
+
+    if !text
+        .lines()
+        .any(|line| marker(line).is_some_and(|m| m.indent >= 4))
+    {
+        return std::borrow::Cow::Borrowed(text);
+    }
+
+    let view = commonmark_view(text);
+    let mut item_ranges = BTreeMap::new();
+    let mut protected = Vec::new();
+    let mut container_items = Vec::<Option<Marker>>::new();
+    for (event, range) in Parser::new(&view).into_offset_iter() {
+        match event {
+            Event::Start(
+                Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(_)) | Tag::HtmlBlock,
+            ) => protected.push(range),
+            Event::Start(Tag::Item) => {
+                let start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+                let end = text[start..].find('\n').map_or(text.len(), |n| start + n);
+                let parsed = marker(&text[start..end])
+                    .filter(|p| start + p.quote_end + p.indent >= range.start);
+                if let Some(parsed) = parsed {
+                    let base = container_items
+                        .iter()
+                        .rev()
+                        .flatten()
+                        .find(|parent| parent.quotes == parsed.quotes)
+                        .map_or(0, |parent| parent.content);
+                    item_ranges.insert(start, (range.end, base));
+                }
+                container_items.push(parsed);
+            }
+            Event::End(pulldown_cmark::TagEnd::Item) => {
+                container_items.pop();
+            }
+            _ => {}
+        }
+    }
+
+    let mut previous = None::<(Marker, usize, usize)>;
+    let mut at = 0;
+    let mut edits = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if protected
+            .iter()
+            .any(|range| range.start < at + line.len() && at < range.end)
+        {
+            at += line.len();
+            continue;
+        }
+        let body = line.trim_end_matches('\n');
+        let current = marker(body);
+        if let (Some((prior, end, base)), Some(next)) = (previous, current) {
+            if next.indent >= base + 4
+                && next.indent < prior.content
+                && next.quotes == prior.quotes
+                && next.ordered == prior.ordered
+            {
+                let start = at + next.quote_end;
+                edits.push((start..start + next.indent, " ".repeat(base + 3)));
+                previous = Some((next, end, base));
+            } else if let Some(&(end, base)) = item_ranges.get(&at) {
+                previous = Some((next, end, base));
+            } else if at >= end {
+                previous = None;
+            }
+        } else if let Some(&(end, base)) = item_ranges.get(&at) {
+            previous = current.map(|m| (m, end, base));
+        } else if previous.is_some_and(|(_, end, _)| at >= end) && !body.trim().is_empty() {
+            previous = None;
+        }
+        at += line.len();
+    }
+
+    if edits.is_empty() {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        std::borrow::Cow::Owned(apply_edits(text, edits))
+    }
+}
+
 fn normalize_blocks(text: &str) -> String {
     let view = commonmark_view(text);
     struct List {
@@ -1658,6 +1803,65 @@ fn normalize_refdefs(text: &str) -> String {
     apply_edits(text, edits)
 }
 /// Reproduce Flexmark's separation of loose list items and nested lists.
+fn join_adjacent_nested_lists(text: &str) -> String {
+    use pulldown_cmark::TagEnd;
+    enum Child {
+        Other,
+        TightList,
+    }
+    struct Frame {
+        tag: TagEnd,
+        loose: bool,
+        last_child: Child,
+    }
+    let mut frames = Vec::<Frame>::new();
+    let mut edits = Vec::new();
+    let view = commonmark_view(text);
+    for (event, range) in Parser::new(&view).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                let end = tag.to_end();
+                if let Some(parent) = frames.last_mut() {
+                    if matches!(end, TagEnd::List(_))
+                        && parent.tag == TagEnd::Item
+                        && matches!(parent.last_child, Child::TightList)
+                    {
+                        let line = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+                        let trimmed = text[..line].trim_end_matches('\n').len();
+                        if trimmed + 1 < line {
+                            edits.push((trimmed + 1..line, String::new()));
+                        }
+                    }
+                    parent.last_child = Child::Other;
+                }
+                if matches!(end, TagEnd::Paragraph)
+                    && frames.last().is_some_and(|p| p.tag == TagEnd::Item)
+                    && frames.len() >= 2
+                {
+                    let list = frames.len() - 2;
+                    frames[list].loose = true;
+                }
+                frames.push(Frame {
+                    tag: end,
+                    loose: false,
+                    last_child: Child::Other,
+                });
+            }
+            Event::End(tag) => {
+                if let Some(frame) = frames.pop() {
+                    if matches!(tag, TagEnd::List(_)) && !frame.loose {
+                        if let Some(parent) = frames.last_mut() {
+                            parent.last_child = Child::TightList;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    apply_edits(text, edits)
+}
+
 fn normalize_loose_lists(text: &str) -> String {
     let view = commonmark_view(text);
     use pulldown_cmark::TagEnd;
@@ -1765,12 +1969,14 @@ fn normalize_loose_lists(text: &str) -> String {
             if position == 0 {
                 continue;
             }
-            if list.loose && before.ends_in_list {
+            if list.loose && before.ends_in_list && !before.loose_child {
                 let start = text[..position].trim_end_matches('\n').len();
                 if position - start > 1 {
                     removals.insert((start, position));
                 }
-            } else if ((list.loose && !list.nested) || (!list.loose && before.loose_child))
+            } else if ((list.loose
+                && (!list.nested || list.items.iter().any(|item| !item.nested.is_empty())))
+                || before.loose_child)
                 && !text[..position].ends_with("\n\n")
                 && !text[..position]
                     .trim_end_matches('\n')
@@ -2677,6 +2883,26 @@ mod tests {
         assert_eq!(format("> foo\n    - bar").unwrap(), "> foo\n> - bar");
         assert_eq!(format("- foo\n\n\t\tbar").unwrap(), "- foo\n\n      bar");
         assert_eq!(format("- <div>\n- foo").unwrap(), "- \n\n  <div>\n\n- foo");
+    }
+
+    #[test]
+    fn formats_evolving_list_indentation_without_changing_code_or_html() {
+        assert_eq!(
+            format("- a\n - b\n  - c\n   - d\n    - e").unwrap(),
+            "- a\n- b\n- c\n- d\n- e"
+        );
+        assert_eq!(
+            format("1. a\n\n  2. b\n\n    3. c").unwrap(),
+            "1. a\n\n2. b\n\n3. c"
+        );
+        assert_eq!(
+            format("- a\n - b\n  - c\n   - d\n   ```\n    - code\n   ```").unwrap(),
+            "- a\n- b\n- c\n- d\n\n```\n- code\n```"
+        );
+        assert_eq!(
+            format("- a\n - b\n  - c\n   - d\n   <div>\n    - html\n   </div>").unwrap(),
+            "- a\n- b\n- c\n- d\n\n   <div>\n    - html\n   </div>"
+        );
     }
     #[test]
     fn unresolved_references_are_returned_as_warnings_or_errors() {
