@@ -1797,6 +1797,32 @@ it from remaining port work; do not mark M16 complete or substitute another
 bounded milestone. P2/P3 remain visible after C++ completion without implying
 that all Gluecodium backends or general frontend validation have been ported.
 
+### Verified completion
+
+The clean source revision `9cac6466730478648c0881d153fdae26ea10ace7` passed M16.
+Both Rust paths matched every generated path, MAIN/COMMON assignment and byte
+for 1,864 C++ files across 47 successful smoke scenarios, including all eleven
+without checked-in C++ output. Both expected strict validation failures
+preserved existing output. The functional comparison matched 786 files for
+45 features and 115 LIME inputs, and 1,160 files across all 19 functional,
+custom-name and targeted cases. All 315 production Mustache templates match
+the original source and JVM resources.
+
+GCC 14.2 compiled or recorded the same strict diagnostics in all 493
+translation units per generator. Both strict builds hit the same catalogued
+upstream issues in 27 units. Both compatibility builds compiled all 493
+units and passed the 216-test runtime inventory. The custom naming consumer
+had matching strict and compatibility results. The independent strict C++17
+consumers succeeded with warnings treated as errors.
+
+The frozen run also matched 652 CommonMark examples and 25 mixed container
+cases, and passed the eight retained enum-error cases (196 generated files).
+The [completion evidence](tools/cpp-completion/results/m16-evidence.json)
+records the tested revision, binary hashes, complete comparison and compiler
+reports. The [independent review](REVIEW.md#m16-independent-native-c-review--2026-11-29)
+records findings, their fixes and the validation scope. P2 and P3 track the
+remaining language backends and general frontend/toolchain work.
+
 ### P1b: historical JSON-consuming C++ compatibility roadmap
 
 Extend M10's snapshot-driven C++ generation and M11's bounded documentation
@@ -1820,9 +1846,9 @@ it is insufficient. Selected-template equality from P1a, native naming from M8
 and native C++ predicate/sorter fragments from M9 do not satisfy this whole-backend
 criterion. M10 supplies complete file-set comparisons for its guarded snapshot
 fixtures, M11 adds exact plain-documentation cases, and M12 joins real native
-LIME to that guarded backend. A complete canonical adapter, all-feature C++
-generation, full Markdown/reference processing and remaining model/helper
-coverage remain pending until verified.
+LIME to that guarded backend. M16 closed the C++ generation and documentation
+gates above. Canonical model and helper coverage for the other targets remains
+part of P2 and P3.
 
 Run both generators on the same canonical inputs and options, compare output
 file sets and exact bytes, and expand coverage through all C++ smoke fixtures.

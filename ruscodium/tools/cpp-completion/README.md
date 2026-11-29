@@ -66,3 +66,11 @@ The aggregate check requires smoke and functional reports to use the same
 frozen clean source revision, source and JVM inputs, and pinned native binary
 hashes. It fails if those suites were captured from different revisions or if
 relevant source files changed during either run.
+
+## Recorded M16 results
+
+The [summary](results/m16-evidence.json) identifies the clean tested revision
+and the release executable hashes. The [report archive](results/m16-reports.tar.gz)
+contains the complete input/output manifests, source-set comparisons, compiler
+commands and per-unit diagnostics, runtime XML, and aggregate provenance.
+The summary records the archive and individual report SHA-256 hashes.

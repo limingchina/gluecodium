@@ -53,46 +53,26 @@ Missing entries are errors. These hooks replay externally measured results. Ever
 computed getter, absent property, hook, and ambient context value must come from
 the caller or a documented native projection, not a fabricated default.
 
-An optional `native_cpp` object selects the bounded native C++ name resolver.
-Its `root_namespace` and `internal_namespace` fields are arrays of ASCII C++
-identifier components, both defaulting to `[]`; unknown options are errors.
-For the older oracle configuration use `{"root_namespace":[],
-"internal_namespace":["internal"]}`. Native requests must omit or empty
-`hooks.names`. Selectors `""`, `"C++"` and `"FQN"` are registered directly;
-the `ref` mode is unsupported. Optional boolean fields `predicates` and `sorters`
-default to false and independently select the native C++ providers. Enabled
-predicates reject nonempty `hooks.predicates` and `hooks.registered_predicates`;
-enabled sorting rejects nonempty `hooks.sorters`. Unknown selectors fail even on
-empty input. Disabled providers retain the measured replay contract. Public
-library entry points `template::native_cpp::resolve`,
-`template::native_controls::predicate` and `template::native_controls::sort`
-operate on a `Graph`.
+An optional `native_cpp` object selects native C++ name resolution.
+Its `root_namespace` and `internal_namespace` fields accept arrays of
+identifier components and default to `[]`. Use `name_rules` for a map of
+C++ naming-rule property strings and `werror_doc_links` for the link-warning
+policy when raw job comments are present. Native requests omit name hooks.
+The name resolver registers `""`, `"C++"` and `"FQN"` selectors. Optional
+`predicates` and `sorters` booleans default to false and independently select
+the native providers. Enabled predicates reject predicate hooks and registered
+predicate entries. Enabled sorting rejects sorter hooks. Disabled providers
+continue to use the measured replay entries. The public resolver, predicate and
+sort APIs accept a `Graph`.
 
-The native slice includes default ASCII C++ naming, qualified declarations,
-primitive and generic types, nullability, aliases, basic literals and accessor
-names, subject to the model facts present in the snapshot. A nested declaration
-requires its actual parent nodes, including their attributes. Missing parents,
-nonempty or unavailable comment content, external descriptors, unsupported
-C++ attributes, complex values and custom rules report errors. This is not a
-complete C++ backend or a replacement for the canonical frontend model.
-
-The predicate provider implements the eleven C++ selectors from raw type, field,
-constructor and attribute facts, including actual alias targets, immutable field
-traversal and inner-class references. It requires the actual enclosing declarations
-for nested paths and rejects missing facts, malformed cycles and unsupported model
-classes. Comment text is not exported: an observed empty comment is supported,
-and exclusion, deprecation and non-null warnings can establish a result. Nonempty
-or unavailable comment text remains unsupported when needed. The sorter filters
-non-named inputs and uses the C++ topological dependencies and first-eligible input
-order; duplicate full names and cycles are errors. Neither provider reads captured
-predicate answers, imported dependency lists, or sorted lists. Measured property
-getters remain a separate template-view boundary. The M9 recorded-control
-inventory checks 1,095 exact predicate calls and 15 exact sorts; four predicate
-calls reject nonempty comment text. Five unchanged class and struct partials match
-JVM bytes with all three native providers enabled, including fields, partial
-defaults, immutable fields and an explicit field constructor. One class fragment
-reorders a nested struct before an alias. The JVM matrix independently records
-constructor behavior for immutable list, set, map-value and map-key fields.
+Native name and control providers derive names, accessors, external bindings,
+values, type spellings, predicates and declaration order from graph facts and
+naming rules. Graph snapshots need actual enclosing declarations, referenced
+nodes and relevant attributes. Standalone version-1 requests can use facts
+their snapshot exposes, including an observed empty comment. Full comment
+formatting and link resolution use the raw comments in version-2 generation
+jobs. The historical M9 recorded-control inventory checks 1,095 predicate calls
+and 15 sorts, plus five unchanged class and struct partials.
 
 For example, turn the recorded full-model enumeration fixture into a native
 request, retaining its measured predicate and sorter entries:
@@ -154,11 +134,9 @@ Native views are intentionally small: ordinary JSON maps, scalar strings and
 lists; list indexing, `size` and `isEmpty`; string `length` (UTF-16 code units) and
 `isEmpty`; enum class identity; and the `LimeBasicType.TypeId` `toString` tags.
 `LimeAttributes` uses its documented case-insensitive Map interface, with
-snapshot enum keys converted to their attribute tags. Model properties otherwise
-come from the snapshot or supplied overlays. Arbitrary Kotlin reflection,
-computed documentation, external-platform descriptors and arbitrary Java object
-`toString` are not available. A null/missing map value and an unavailable model
-getter are deliberately different outcomes.
+snapshot enum keys converted to their attribute tags. Standalone requests get other model properties from the snapshot or supplied
+overlays. Full generation adds native property and documentation views. An
+unavailable model getter fails, while a missing map value evaluates to null.
 
 The internal `$ruscodium.attribute-view` key is reserved and rejected in
 request and snapshot values. It represents case-insensitive attribute-value
@@ -176,21 +154,17 @@ The checked-in JVM-oracle fixtures and their reproduction instructions are in
 real C++ template fragments and measured helper behavior; they do not establish
 whole-file or compiler parity.
 
-The separate [`generate-cpp` backend](GENERATION.md) uses this runtime to render
-complete files from a guarded full-model job. It always enables native C++ names,
-all eleven predicates and the native sorter; callers cannot supply replay hooks
-or template contexts. The independent [whole-file oracle](tools/cpp-generation-oracle/)
-compares all 50 generated files and source sets across default and custom option
-groups, including eighteen common/export files in each group, and compiles and
-runs consumers. Its snapshot/getter boundary and unsupported cases are
-documented in [GENERATION.md](GENERATION.md). The bounded
-[native frontend adapter](FRONTEND_ADAPTER.md) now constructs such jobs from
-real LIME for its admitted source subset; complete canonical parity remains open.
+The [C++ generator](GENERATION.md) uses this runtime for complete files with
+native names, all eleven predicates and native sorting. The
+[`compile-cpp` frontend](FRONTEND_ADAPTER.md) constructs the generation model
+directly from LIME and auxiliary files. Both generation paths derive template
+properties, includes and ordering from source and model facts, and reject
+recorded hooks and generator contexts.
 
-Version-2 generation jobs attach a complete raw-comment map internally to the
-rendering graph. Native comment names, emptiness and predicates then use the
-selection, expansion and guarded formatting algorithms described in
-[DOCUMENTATION.md](DOCUMENTATION.md). The standalone version-1 `render` request
-keeps its previous contract; it does not accept this raw-comment job field or
-gain arbitrary computed Kotlin getters. The documentation oracle adds whole-file
-evidence independently of the retained template-fragment fixtures.
+Version-2 jobs attach a complete raw-comment map to the rendering graph.
+Native comment names, emptiness and predicates use the selection, expansion and
+formatting described in [DOCUMENTATION.md](DOCUMENTATION.md). The standalone
+version-1 render request keeps its measured property and hook contract. The
+[C++ completion oracle](tools/cpp-completion/README.md) records full JVM/native
+path, byte and source-set equality for smoke, functional and targeted cases
+through the original Mustache files.

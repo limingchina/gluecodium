@@ -39,7 +39,7 @@ The corpus test checks the 345 upstream baseline inputs separately because smoke
 
 The experimental [JVM reference snapshot tool](tools/reference-model/README.md) records a bounded view of the existing model for migration research. The native template runtime imports its version-1 identity graph and supports measured property overlays and explicitly absent properties. The library exposes `Graph`, `parse`, and `render`; the CLI renders a request against a template root. The snapshot and preview model JSON are distinct formats, and a complete canonical adapter remains future work.
 
-The [native Mustache runtime](TEMPLATES.md) reads the 315 existing templates unchanged and implements a bounded set of Trimou helpers, lookup and whitespace behavior. Requests can select native C++ naming with `"native_cpp": {}` and independently enable its eleven predicates and default declaration sorter with `"predicates": true` and `"sorters": true`. Each enabled provider rejects its recorded hooks; disabled providers retain the replay contract. The native algorithms use model facts, actual enclosing declarations and default C++ rules. They reject missing facts, unsupported comment content and malformed cycles rather than inventing results. The [JVM oracle](tools/template-oracle/README.md) captures reproducible predicate and sort calls and byte-exact unchanged C++ fragments, including class and fieldful struct partials rendered with all three native providers. Complete model, helper and naming parity remain future work.
+The [native Mustache runtime](TEMPLATES.md) reads the 315 existing templates unchanged and implements a bounded set of Trimou helpers, lookup and whitespace behavior. Requests can select native C++ naming with `"native_cpp": {}` and independently enable its eleven predicates and default declaration sorter with `"predicates": true` and `"sorters": true`. Each enabled provider rejects its recorded hooks; disabled providers retain the replay contract. The native algorithms use model facts, actual enclosing declarations and configurable C++ naming rules. Version-2 generation jobs supply raw documentation for formatting and link resolution. The [JVM oracle](tools/template-oracle/README.md) captures reproducible predicate and sort calls and byte-exact unchanged C++ fragments, including class and fieldful struct partials rendered with all three native providers.
 
 For examples of native naming and all three native providers, see the request
 conversion and unchanged `render` CLI examples in [TEMPLATES.md](TEMPLATES.md).
@@ -52,13 +52,14 @@ async methods, exceptions, and native documentation processing. The
 [`generate-cpp`](GENERATION.md) command accepts a versioned reference-model
 job and uses the same generator. Both commands run without Java.
 
-The [C++ completion oracle](tools/cpp-completion/README.md) compares both Rust
-paths with live Kotlin Gluecodium output. It covers the 49 upstream smoke
-scenarios, the coherent functional model, custom names and targeted regressions.
-It checks every emitted path, source set and byte. It also compiles and runs
-the upstream functional tests and checks Markdown formatting against the
-installed JVM formatter. The [M16 checklist](TASKS.md#m16--p1c-completion-finish-the-native-c-generator-port)
-records the remaining compatibility checks.
+The [C++ completion oracle](tools/cpp-completion/README.md) matched both Rust
+paths with live Kotlin Gluecodium for all 47 successful smoke scenarios and
+the complete 45-feature functional model. Both expected strict validation
+failures preserved output. The functional builds reproduced the same known
+upstream GCC diagnostics under strict flags, then passed all 216 runtime tests
+with the recorded compatibility flags. The [M16 checklist](TASKS.md#m16--p1c-completion-finish-the-native-c-generator-port)
+and [evidence](tools/cpp-completion/results/m16-evidence.json) record the scope,
+test results and tested revision.
 
 The [adapter oracle](tools/frontend-adapter-oracle/README.md) and
 [enum-error oracle](tools/enum-errors-oracle/README.md) retain the earlier
