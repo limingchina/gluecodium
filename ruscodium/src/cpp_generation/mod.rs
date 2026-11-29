@@ -589,6 +589,8 @@ pub fn generate_with_diagnostics(
     validate_graph(&graph, &job)?;
     validate_cpp_skip(&graph)?;
     filter::apply(&mut graph, &job.options.tags, true)?;
+    filter::remap_parents(&mut graph)?;
+    filter::remap_field_constructors(&mut graph)?;
     derive_enumerator_values(&mut graph)?;
     validate_type_cycles(&graph)?;
     validate_method_names(&graph, &job.options)?;
@@ -1148,12 +1150,25 @@ fn validate_graph(graph: &Graph, job: &Job) -> Result<(), String> {
             if kind == "LimeFieldConstructor" {
                 let struct_ref = field(graph, element, "structRef")?;
                 let target = field(graph, &struct_ref, "type")?;
-                if !target.is_null() && target != *parent_value {
+                let deferred_alias = if target.is_null() || target == *parent_value {
+                    false
+                } else if class(graph, &struct_ref)? == "LimeLazyTypeRef" {
+                    let name = field(graph, &struct_ref, "elementFullName")?;
+                    name.as_str() == Some(parent.as_str())
+                        && candidates.values().any(|candidate| **candidate == target)
+                } else {
+                    false
+                };
+                if !target.is_null() && target != *parent_value && !deferred_alias {
                     return Err(format!(
                         "field constructor {name} refers to a different struct"
                     ));
                 }
-                let fields = array(graph, parent_value, "fields")?;
+                let fields = if deferred_alias {
+                    array(graph, &target, "fields")?
+                } else {
+                    array(graph, parent_value, "fields")?
+                };
                 for reference in array(graph, element, "fieldRefs")? {
                     let target = field(graph, &reference, "element")?;
                     if !target.is_null() && !fields.contains(&target) {

@@ -1308,6 +1308,7 @@ fn skipped_unresolved_positional_values_keep_raw_facts() {
 #[test]
 fn unresolved_filtered_field_constructor_reference_is_deferred() {
     let mut job = fixture("default");
+    let expected = generate(TEMPLATES, &job).unwrap();
     let owner = node_id(&job, "LimeStruct", "Data");
     let ctor = node_mut(&mut job, &owner)["properties"]["fieldConstructors"][0]["$ref"]
         .as_str()
@@ -1343,5 +1344,63 @@ fn unresolved_filtered_field_constructor_reference_is_deferred() {
     node_mut(&mut job, &attrs)["properties"]["attributes"] = json!({"CPP":{"SKIP":true}});
     assert!(generate(TEMPLATES, &job).is_ok());
     node_mut(&mut job, &attrs)["properties"]["attributes"] = json!({});
+    assert_eq!(generate(TEMPLATES, &job).unwrap(), expected);
+    node_mut(&mut job, &field_ref)["properties"]["fieldName"] = json!("missing");
     assert!(generate(TEMPLATES, &job).is_err());
+}
+
+#[test]
+fn filtered_duplicate_struct_constructor_rebinds_to_retained_fields() {
+    let job: Value = serde_json::from_slice(
+        &fs::read("tests/cpp-generation-fixtures/duplicate-filtered-struct-constructor.json")
+            .unwrap(),
+    )
+    .unwrap();
+    let original = job.clone();
+    let files = generate(TEMPLATES, &job).unwrap();
+    assert_eq!(job, original);
+    let header = files
+        .iter()
+        .find(|file| file.path.ends_with("review/Data.h"))
+        .unwrap();
+    assert!(header.contents.contains("explicit Data( int32_t value )"));
+    let implementation = files
+        .iter()
+        .find(|file| file.path.ends_with("review/Data.cpp"))
+        .unwrap();
+    assert!(implementation
+        .contents
+        .contains("Data::Data( int32_t value )"));
+}
+
+#[test]
+fn filtering_uses_path_components_for_quoted_dotted_sibling() {
+    let job: Value = serde_json::from_slice(
+        &fs::read("tests/cpp-generation-fixtures/quoted-sibling-docs.json").unwrap(),
+    )
+    .unwrap();
+    let (files, warnings) =
+        ruscodium::cpp_generation::generate_with_diagnostics(TEMPLATES, &job).unwrap();
+    let api = files
+        .iter()
+        .find(|file| file.path.ends_with("review/Api.h"))
+        .unwrap();
+    assert!(api.contents.contains("See ::review::Safe."));
+    assert!(warnings.is_empty());
+}
+
+#[test]
+fn filtered_duplicate_parent_rebinds_inheritance() {
+    let job: Value = serde_json::from_slice(
+        &fs::read("tests/cpp-generation-fixtures/duplicate-filtered-parent.json").unwrap(),
+    )
+    .unwrap();
+    let files = generate(TEMPLATES, &job).unwrap();
+    let header = files
+        .iter()
+        .find(|file| file.path.ends_with("review/Derived.h"))
+        .unwrap();
+    assert!(header.contents.contains("#include \"review/NewBase.h\""));
+    assert!(header.contents.contains("public ::review::NewBase"));
+    assert!(!header.contents.contains("OldBase"));
 }

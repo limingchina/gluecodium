@@ -124,6 +124,11 @@ impl<'a> Context<'a> {
         if p.tail.is_empty() {
             return Err("empty named type path".into());
         }
+        // CppIncludesCache uses a top-level element's own naming rules even
+        // when filtering has replaced the ambiguous reference-map entry.
+        if p.tail.len() == 1 {
+            return Ok(v.clone());
+        }
         while p.tail.len() > 1 {
             p = p.parent();
         }
