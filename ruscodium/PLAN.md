@@ -1855,7 +1855,12 @@ file sets and exact bytes, and expand coverage through all C++ smoke fixtures.
 Keep this compatibility backend visibly distinct from the preview's standalone
 C++17 declaration contract until the C++ runtime and output goldens agree.
 
-### P2: bindings and platform backends — deferred
+### P2: bindings and platform backends
+
+The [Android/Kotlin plan](ANDROID_KOTLIN_PLAN.md) starts with static scalar
+functions, the complete emitted JNI runtime and a Kotlin/JVM consumer of the
+generated C++ API. See the [Android/Kotlin tasks](ANDROID_KOTLIN_TASKS.md) for
+the first milestone and the remaining compatibility gates.
 
 Port shared conversion, ownership and runtime helpers, then follow dependency
 order: FFI before Dart, CBridge before Swift, and JNI before Java/Kotlin. For

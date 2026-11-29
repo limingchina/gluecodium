@@ -1,0 +1,251 @@
+# Native Android/Kotlin generator plan
+
+## Goal and baseline
+
+Start the Android/Kotlin backend on branch `ruscodium/android-kotlin`, based on
+the verified native C++ port at
+`daca74e8e83f8378725770a14432c1da248ff4ea`. Keep the existing JVM compiler
+usable as the independent reference. All committed port code, fixtures,
+tooling, evidence and documentation stay under `ruscodium/`.
+
+The destination is the existing `android-kotlin` generator: Kotlin public API,
+JNI bridges and conversion/runtime code that call the already ported C++ API.
+The first increment is deliberately bounded and end to end. Completion of that
+increment must not be described as complete Android, Kotlin, Java or JNI parity.
+The Java `android` generator is a later, separate backend even though it shares
+the JNI templates.
+
+Preserve Mustache. Render the original production templates without edits;
+derive names, predicates, imports, signatures and file inventories in Rust.
+The compiler must run without Java, Gradle, an Android SDK, an NDK, captured
+oracle answers or a network connection. Those tools belong to verification.
+
+The user-requested roles remain Sol 6.1 at max effort for this plan, Terra 6.1
+at xhigh effort for implementation and Sol 6.1 at xhigh effort for independent
+review. Commit the plan and task list before implementing the backend. Follow
+the [task list](ANDROID_KOTLIN_TASKS.md) and update it with actual evidence.
+
+## Findings from the source
+
+- [`KotlinGenerator.kt`](../gluecodium/src/main/java/com/here/gluecodium/generator/kotlin/KotlinGenerator.kt)
+  is the entry point. It performs Kotlin overload/interface validation, creates
+  separate Kotlin and JNI filtered models, renders public Kotlin files and
+  common Kotlin helpers, then delegates JNI generation to
+  [`JniTemplates.kt`](../gluecodium/src/main/java/com/here/gluecodium/generator/jni/JniTemplates.kt).
+- There are 30 Kotlin templates and 51 JNI templates in the 315-template
+  production corpus. Kotlin/JNI also depend on shared templates such as
+  `java/CopyrightHeader` and `common/Include`. This is a shared renderer
+  extension, not a second template engine.
+- The Kotlin default base package is `com.example`; its internal package suffix
+  defaults to empty. Runtime class paths use the base plus internal packages.
+  C++ root and internal namespaces are independent settings and must agree
+  with the accompanying C++ generation.
+- Upstream always emits `NativeBase.kt`, `AbstractNativeList.kt` and
+  `time/Duration.kt` as COMMON files. It also always emits 13 pairs of JNI
+  utility headers/implementations and four header-only utilities: 30 COMMON
+  JNI files. Preserve these files even when the input uses only primitives.
+- A class containing only static primitive functions still extends
+  `NativeBase`, has a generated disposer and receives JNI bridge and instance
+  conversion files. A one-class fixture therefore has five MAIN and 33 COMMON
+  Android/Kotlin files. Generating C++ for that fixture adds 20 C++ files.
+- `JniBase.cpp` supplies `JNI_OnLoad` by default and initializes the class cache.
+  Its `GLUECODIUM_JNI_ONLOAD` customization hook is available to applications;
+  the first test consumer needs only to load the generated shared library.
+- There are 49 smoke directories, 40 with checked-in `android-kotlin` output.
+  Discover all scenarios for the eventual completion inventory: lack of stored
+  output is not a reason to exclude a live-JVM comparison.
+- The functional suite already has Kotlin tests, handwritten implementations
+  and LIME inputs for static integers, booleans and floating point, followed by
+  objects, strings, arrays, nullability, callbacks, inheritance and other
+  features. Its Gradle configuration uses NDK `24.0.8215888`, API 31 compilation,
+  minimum API 24 and Java/Kotlin target 17. It also supports host native builds.
+
+The native frontend, model graph, C++ resolver and prepared Mustache renderer
+are reusable. Their current generation entry points and filtered model views
+are C++ specific. In particular, do not apply C++ `@Skip` decisions to a Kotlin
+model, or use C++ overload equivalence as Kotlin/JVM equivalence. The first
+increment excludes those features; later increments must introduce the actual
+Kotlin/JNI rules before accepting them.
+
+## A1: first end-to-end slice
+
+Implement generation from real LIME for top-level, final public classes whose
+only members are non-throwing, non-overloaded static functions over non-null
+primitive scalars. The acceptance fixture starts with one class and covers
+zero, one and multiple parameters and both value and `Void` returns.
+
+| LIME type | Kotlin type | JNI type | JVM descriptor |
+| --- | --- | --- | --- |
+| `Byte` | `Byte` | `jbyte` | `B` |
+| `UByte`, `Short` | `Short` | `jshort` | `S` |
+| `UShort`, `Int` | `Int` | `jint` | `I` |
+| `UInt`, `Long`, `ULong` | `Long` | `jlong` | `J` |
+| `Boolean` | `Boolean` | `jboolean` | `Z` |
+| `Float` | `Float` | `jfloat` | `F` |
+| `Double` | `Double` | `jdouble` | `D` |
+| `Void` (return only) | `Unit` | `void` | `V` |
+
+Match the widened unsigned representation already used upstream. Do not switch
+to Kotlin unsigned types or invent range checks absent from Gluecodium.
+Exercise upper unsigned values and the `ULong`/signed `Long` bit representation
+against the reference on the tested platforms.
+
+The supported option surface is small but real: base Kotlin packages, internal
+Kotlin package suffix, C++ root/internal namespaces and copyright contents.
+Support the upstream defaults and one custom configuration. Use the existing
+default C++ export settings and name rules for accompanying C++ generation.
+Custom Kotlin/C++ name-rule files, annotations, tags and documentation options
+remain outside A1 unless separately added to the plan and live oracle.
+
+A1 accepts simple ASCII source identifiers only, under the implemented default
+naming rules, with explicit reserved-name and name/output-collision guards.
+Test a name change and an underscore where supported so naming and JNI mangling
+are exercised. Reject unsupported names explicitly instead of emitting broken
+Kotlin or C++.
+Normal ignored `#` source comments are harmless; nonempty API documentation
+is deferred until Kotlin comment processing is ported.
+
+A1 rejects nullable or reference-valued parameters/results, aliases,
+collections, strings/blobs, structs/enums/lambdas/interfaces/exceptions,
+constructors, instance methods, properties/constants, nested declarations,
+inheritance/open classes, external bindings, annotations, overloads, default
+values and nonempty API documentation. Unknown or unsupported option fields
+also fail. Keep the scope check before any output write; never silently discard
+a declaration, annotation, comment or option. Unsupported valid LIME is a
+bounded-backend diagnostic, not a claim that the LIME is invalid upstream.
+
+### Implementation shape
+
+1. Add a reusable Android/Kotlin generation module returning the existing
+   `GeneratedFile { path, source_set, contents }` representation. Load and
+   resolve native LIME facts; no JVM snapshots or computed getter replays are
+   inputs to the production path. Reuse the graph adapter only where its
+   C++-specific behavior is provably irrelevant under the A1 guard; factor a
+   neutral adapter boundary when that assumption stops holding.
+2. Extend renderer dispatch to native Kotlin and JNI resolver/predicate
+   providers. JNI needs its default names, `signature`, `mangled`, `C++` and
+   `C++ FQN` selectors; reuse existing C++ derivation for the last two. Implement
+   the reached default Kotlin naming, visibility, imports and actual predicate
+   behavior from source facts. Preserve the existing C++ dispatch and caches.
+3. Construct the file contexts and complete inventories used by
+   `KotlinGenerator` and `JniTemplates`. Render `KotlinFile`/`KotlinClass`, JNI
+   bridge and instance conversion pairs, and every unconditional common helper.
+   These incidental class conversion files are required output; their presence
+   does not expand A1 to accepting object parameters or lifecycle features.
+4. Expose one direct native CLI route, preferably `compile-android-kotlin`,
+   with repeated `--input`, `--templates`, `--output`, optional
+   `--common-output` and strict versioned `--options`. If no common directory
+   is given it may share the main output root, as upstream permits. Preserve
+   source-set metadata in the library and oracle even with shared roots.
+   Accompanying C++ files can be generated through the existing C++ library;
+   a new snapshot command or a full Gluecodium-compatible CLI is not needed.
+5. Validate inputs/options and render every file before beginning writes.
+   Reject duplicate/unsafe output paths and preserve unrelated existing files.
+   Input, configuration and template failures must leave output untouched.
+   Document the existing writer's write-phase I/O limits instead of claiming
+   transactional filesystem writes.
+
+### A1 acceptance gates
+
+Create a reproducible oracle under `tools/android-kotlin-oracle/`. Invoke the
+installed, unchanged JVM distribution in fresh processes with the same LIME,
+auxiliary inputs where applicable, options and templates. Capture MAIN and
+COMMON outputs separately or use the real `GeneratedFile.sourceSet`; do not
+infer source sets from filenames. Compare all paths, source sets and exact bytes
+for the Android/Kotlin output and the accompanying native C++ output. Expected
+files/manifests belong to the verifier and must never feed generation.
+
+The first oracle must include default and custom package/namespace/copyright
+cases, all primitive mappings, differing parameter counts, `Void`, and live
+source mutations. Changing a type, function/class/parameter name or option
+must produce the independently observed reference changes. Use independently
+loaded JVM models and whole outputs, not native contexts or stitched fragments.
+Check every production template against the installed jar before comparisons.
+
+Compile all emitted Kotlin, including COMMON helpers, with a recorded Kotlin
+compiler/stdlib and Android API 31 classpath. Inspect emitted JVM signatures
+where useful; then call the generated API from Kotlin through the actual
+shared JNI library into handwritten C++ and back. Use the generated
+`JNI_OnLoad` and load the library from the test consumer. Build every generated
+JNI/C++ implementation and link with undefined symbols forbidden; do not
+discard runtime translation units because the consumer does not use them.
+
+Run the host JVM round trip against both the reference and native outputs
+using the same consumer and handwritten C++. Cover all scalar types, signed
+boundaries, widened unsigned maxima, true/false, representative floats/doubles,
+and an observable `Void` side effect. Identity functions can cover infinities,
+NaN and signed zero without introducing C++ arithmetic overflow. Compare
+outcomes, not JVM bytecode bytes.
+
+Cross-compile and link the same generated JNI/runtime and implementations with
+NDK `24.0.8215888` for at least `arm64-v8a` at API 24. Record the target triple,
+compiler, sysroot, flags and ELF architecture. This is Android native build
+evidence; the host JVM result is host JNI runtime evidence. Do not label either
+as Android device execution. A device/emulator test is a later gate when a
+runnable target is available; `/dev/kvm` is absent in the current environment.
+
+Test unsupported features and malformed options explicitly. For each expected
+failure assert a nonzero result, a useful diagnostic and unchanged pre-existing
+output, including a mixed supported/unsupported input. Retain an invocation
+from a different working directory with Java absent from `PATH` to demonstrate
+that generation is independent of the oracle/toolchain.
+
+The aggregate check must fail for any missing/extra path, source-set or byte
+difference, unexpected acceptance/rejection, compiler/linker failure or runtime
+failure. If upstream itself fails a compilation, retain its precise failure
+and investigate before changing flags; any compatibility run must be separately
+labeled with evidence, as in the completed C++ work.
+
+Record tested source revision, native executable hashes, all input/option and
+template hashes, installed JVM jar hashes, compiler versions, complete manifests
+and exact build/runtime commands. Do not overwrite historical C++ evidence.
+
+## Subsequent increments
+
+| Stage | Added behavior | Required evidence before widening the claim |
+| --- | --- | --- |
+| A2: names and scalar API breadth | Kotlin name rules and platform names, escaped/duplicate names, nonempty documentation, static properties/constants, valid overloads and Kotlin/JVM collision validation | Exact live JVM files plus unmodified static integer/boolean/floating-point functional inputs, their handwritten C++ and Kotlin calls; negative overload collisions after widening/erasure |
+| A3: value conversions | String/blob, nullable/boxed scalars, aliases, enums, structs and field constructors/defaults, lists/sets/maps, Date/Duration/Locale | Whole smoke comparisons for each added feature and host/NDK build plus boundary/null/collection round trips; preserve actual converter includes and runtime file sets |
+| A4: object ownership | Constructors, instance methods/properties, classes/interfaces, nested types, inheritance, wrapper cache/no-cache, equality and type repository | Existing functional object tests, identity/cache/disposal behavior and repeated native/JVM crossings; complete class-cache and descendant conversion coverage |
+| A5: callbacks and advanced bindings | Listeners/lambdas/proxies, exceptions, external converters, optimized lists, serialization, async decorators and Kotlin coroutines | Callback return/error/thread paths, ownership and throwable behavior, Android APIs where required, actual coroutine cancellation/result/error tests and dependency/version recording |
+| A6: platform semantics and completion | Full Kotlin/JNI two-model filtering, tags/skip/internal visibility/opt-in annotations, auxiliary ownership, options/name-rule files, warnings and build integration | Every smoke scenario classified and compared with the live JVM, coherent functional/namerules suites on native output, Kotlin/NDK/host and available Android execution, independent review and final provenance |
+
+These stages describe increasing accepted surface, not a requirement to postpone
+essential shared infrastructure. Implement Kotlin/JNI's distinct filtering and
+signature rules before the first dependent feature, even if that moves a piece
+of A6 earlier. Each expansion needs its own bounded guards, oracle cases and
+updated capability statement. Keep Java source generation deferred until it is
+explicitly planned and verified.
+
+For complete Android/Kotlin parity, dynamically inventory the actual smoke and
+functional configurations, including options files, shared runtime files,
+external support sources and both source sets. Run the existing functional
+Kotlin tests rather than replacing them with a smaller invented suite. Retain
+all expected strict-validation failures and distinguish upstream failures from
+native regressions. Existing Java-test-against-Kotlin and Java-generated-JNI
+compatibility modes are separate eventual integration checks, not evidence
+provided by A1.
+
+## Environment observations and limits
+
+The workspace activation script `/workspace/.android-env/activate` points at
+the retained JDK/Gradle environment, SDK, API 31 platform and NDK r24. The live
+reference launcher is `gluecodium/build/install/gluecodium/bin/gluecodium`.
+The environment contains an embeddable Kotlin 1.9.23 compiler in the Gradle 8.9
+distribution and cached project Kotlin 1.9.22 artifacts. Pin and record whichever
+compiler is actually used; do not silently treat the two versions as identical.
+
+Before implementation, the integrator exercised an unmodified upstream
+three-method scalar fixture in `/workspace/scratch/android-kotlin-first`:
+5 MAIN + 33 COMMON Android/Kotlin files, complete Kotlin compilation, a host
+JNI shared library and Kotlin round trip, and an `arm64-v8a` API 24 link passed.
+This establishes that the proposed first acceptance gates are feasible in this
+workspace. It is reference/toolchain evidence only; native Android/Kotlin
+generation is still to be implemented and must pass the same gates.
+
+Keep the completed C++ checks green when changing shared graph/rendering code.
+Use focused retained C++ byte oracles and strict consumers during implementation;
+run the established formatting, Clippy, Rust/Python tests, release build and
+relevant full C++ completion gate on the final integrated source. An independent
+Sol 6.1 xhigh review must assess native derivation, scope guards, oracle
+independence, complete output/compile coverage and the accuracy of the claims.
