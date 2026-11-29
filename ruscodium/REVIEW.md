@@ -750,3 +750,120 @@ Aliases in the new exception positions, non-enum/external payloads, throwing
 constructors/accessors/lambdas, async, full documentation processing and the
 remaining model/attribute/value forms remain outside this bounded result.
 Neither complete C++/frontend parity nor calculator compatibility is claimed.
+
+## M16 independent native C++ review — 2026-11-29
+
+Sol 6.1 xhigh independently reviewed the full M16 contract from `cee48c815`
+and the integrated native C++ implementation at
+`9cac6466730478648c0881d153fdae26ea10ace7`. This review covers native LIME loading and adaptation, snapshot/library generation, raw model
+and documentation facts, naming, filtering, declaration ordering, collectors,
+unchanged-template rendering and complete output writes. It does not extend the
+result to other language backends, the complete general-validator roadmap or a
+replacement for every upstream compiler interface.
+
+### Findings and their disposition
+
+The review found and required fixes for accepted quoted identifiers (including
+dotted names and Unicode), Unicode namespaces, ignored `open` interface syntax,
+and ordinary string literals containing actual newlines or tabs. Native imports
+now validate against original source declarations before filtering. Original
+paths and overload/constructor suffixes survive filtering, including when the
+first declaration is removed. Filtered references retain the JVM's actual
+ambiguous-alias and ancestor behavior. Quoted path components are treated as
+components when deciding ancestry.
+
+Backend review covered C++ skip validation before filtering, actual attribute
+presence semantics, conditional signature validation, setter filtering,
+multiple inheritance, and constructor/parent remapping after a duplicate is
+filtered. Public snapshots must not redirect a field constructor to an unrelated
+struct or field. Lazy reference names must agree with their original canonical
+reference-map targets before filtering; a contradictory cached target previously
+removed a required nested forward declaration. Enum positional resolution is
+bounded and follows filtered values, including the JVM's signed integer wrap.
+
+Documentation review expanded from the upstream suites to all 652 CommonMark
+examples, mixed quote/list cases, reference-resolution and warning tests, and
+additional code-preservation probes. Fixes follow parsed structure and source
+ranges rather than fixture identities. Reference-definition/setext precedence
+applies before reference resolution as well as formatting. The known-reference
+and `DocLinks` error paths are exercised end to end. Unicode setext widths follow
+Java UTF-16 units. Rendered text, helper results and recorded include/order data
+cannot substitute for source facts.
+
+Independent mutation checks confirmed that supplied name/fullName, actualType,
+isVoid, unique-enumerator and uninitialized-field getters cannot freeze native
+behavior. Generator-context/order/include overlays are rejected. Contradictory
+owners/references fail before writes and preserve existing output and stdout.
+The native path was exercised with Java unavailable through an empty `PATH`.
+Version-1 empty-comment compatibility remains explicit; full documentation uses
+version-2 raw comments.
+
+The retained M14/M15 semantic projection compares canonical resolved targets and
+ordered declarations. It accepts the expanded adapter's three ambiguity lookup
+fields after checking their shapes, while field-constructor lookup names and
+struct references must also agree with resolved fields. The ambiguity inputs
+are not themselves part of this historical projection: a mutation of only
+`relativePath` can remain invisible there. Complete generated paths, bytes and
+source sets are checked separately. This projection is not evidence of full
+raw-witness equivalence.
+
+### Final verification
+
+- **Verified:** clean frozen source; formatting; offline all-target Clippy with
+  warnings denied; 165 Rust and 53 Python tests; three freshly built release
+  executables. Independent review rechecked all 946 recorded source, tool,
+  input and JVM-jar hashes and all three executable hashes. All 315 production
+  templates remain unchanged and all changes from the M15 baseline are under
+  `ruscodium`. Retained generation/documentation, frontend, reference-model
+  and 41-render checks passed.
+- **Verified:** all 49 upstream smoke directories: 47 validated successful C++
+  models with complete snapshot/library and native-LIME path, byte and
+  MAIN/COMMON equality, plus the two strict failures with output preservation.
+  The additional eleven scenarios have actual C++ results, not inferred success
+  from the absence of checked-in C++ references.
+- **Verified generation:** coherent 45-feature/115-input functional model: all
+  786 generated files and source sets match fresh JVM generation. Separate naming-rule output
+  has 26 matching files and the 17 retained regressions add 348; the complete
+  19-case generation gate has 1,160 files. The 47 positive smoke cases contain
+  1,864 files. Independent review rehashed every JVM/snapshot/native output tree.
+  Full consumer checks are listed below.
+- **Verified consumer parity:** both JVM and native builds attempted all 493
+  functional translation units, including all ten upstream test sources. Strict
+  builds retain the same 27 upstream failing units, with identical commands,
+  source hashes and full diagnostics after substituting only generated/build
+  directory roots. Failures also match the pinned source/line/message catalog.
+  Strict success is **false**. Both compatibility builds compile every unit,
+  link and pass all 216 independently listed test cases; XML requires every case
+  to run and complete, without failures or skips. All `GTEST_*` variables are
+  cleared and both list/run commands explicitly select `*`. Compatibility uses
+  only the recorded `reorder`, `unused-parameter`, `sign-compare`, `unused-result`
+  and `unused-variable` warning exceptions and forced `<cstdint>`. Naming-rule
+  consumers separately reproduce the upstream strict unused-parameter failure
+  and pass compatibility compilation/runtime.
+- **Verified formatter/generation:** all 652 CommonMark and 25 mixed cases;
+  targeted reference/warning, Unicode and duplicate/filter regressions. Retained
+  frontend and M15 strict C++17 consumers with `-Wall -Wextra -Werror` pass.
+- **Verified provenance:** the aggregate completed successfully and binds freshly
+  built executables, source/tool/input hashes, templates, JVM jars and all reports
+  to one clean source revision. Independent review reran the provenance and
+  consumer-verifier functions on the final reports and recomputed the generated
+  trees. The retained [evidence summary](tools/cpp-completion/results/m16-evidence.json)
+  and [report archive](tools/cpp-completion/results/m16-reports.tar.gz) match the
+  completed capture: all 16 archived reports/XML/inventory files have identical
+  bytes and recorded hashes. Documentation/evidence edits follow the freeze;
+  they do not change the verified production source.
+
+The M15 input-order correction is a test-control change: the JVM receives
+explicitly sorted input paths while native loading independently discovers the
+same files. Declaration and model order remain observable and a swapped-root
+mutation remains detectable. Review independently recomputed all proof root
+orders and the matching 26-file output-tree hash, and all 196 files across the
+retained eight JVM/native/CLI cases. Historical M11/M15/performance reports are
+unchanged.
+
+**Disposition:** the known material findings are resolved and the full M16 C++
+completion gates pass under the explicit upstream compatibility policy above.
+No unresolved material C++ finding remains from this review. This result does
+not claim strict success for upstream failing consumers, raw-witness equality
+from the legacy projection, other backend completion or full general validation.
+Non-C++ and general-validator work remains separately open.
