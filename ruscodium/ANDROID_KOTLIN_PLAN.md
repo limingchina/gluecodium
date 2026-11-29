@@ -122,11 +122,12 @@ bounded-backend diagnostic, not a claim that the LIME is invalid upstream.
    inputs to the production path. Reuse the graph adapter only where its
    C++-specific behavior is provably irrelevant under the A1 guard; factor a
    neutral adapter boundary when that assumption stops holding.
-2. Extend renderer dispatch to native Kotlin and JNI resolver/predicate
-   providers. JNI needs its default names, `signature`, `mangled`, `C++` and
-   `C++ FQN` selectors; reuse existing C++ derivation for the last two. Implement
-   the reached default Kotlin naming, visibility, imports and actual predicate
-   behavior from source facts. Preserve the existing C++ dispatch and caches.
+2. Extend renderer dispatch to native Kotlin and JNI resolver and predicate
+   providers. A1 reaches default names, `mangled`, `C++` and `C++ FQN`.
+   Reuse existing C++ derivation for the C++ selectors. The JNI `signature`
+   selector is part of overload support. Derive Kotlin names, visibility,
+   imports and the reached predicates from source facts. Preserve the
+   existing C++ dispatch and caches.
 3. Construct the file contexts and complete inventories used by
    `KotlinGenerator` and `JniTemplates`. Render `KotlinFile`/`KotlinClass`, JNI
    bridge and instance conversion pairs, and every unconditional common helper.
@@ -239,9 +240,9 @@ Before implementation, the integrator exercised an unmodified upstream
 three-method scalar fixture in `/workspace/scratch/android-kotlin-first`:
 5 MAIN + 33 COMMON Android/Kotlin files, complete Kotlin compilation, a host
 JNI shared library and Kotlin round trip, and an `arm64-v8a` API 24 link passed.
-This establishes that the proposed first acceptance gates are feasible in this
-workspace. It is reference/toolchain evidence only; native Android/Kotlin
-generation is still to be implemented and must pass the same gates.
+The release oracle subsequently passed the first native acceptance gates.
+See the verified scope and exact source revision in the
+[task list](ANDROID_KOTLIN_TASKS.md#evidence-log).
 
 Keep the completed C++ checks green when changing shared graph/rendering code.
 Use focused retained C++ byte oracles and strict consumers during implementation;

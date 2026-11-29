@@ -1864,8 +1864,8 @@ the first milestone and the remaining compatibility gates.
 
 Port shared conversion, ownership and runtime helpers, then follow dependency
 order: FFI before Dart, CBridge before Swift, and JNI before Java/Kotlin. For
-each pair, first generate from canonical JSON and compare all file bytes against
-the corresponding smoke goldens; then run existing platform functional tests.
+each pair, generate from canonical model data and compare all file bytes against
+the corresponding smoke goldens. Then run existing platform functional tests.
 Include configurable naming, filtering/tags, shared/internal source sets and
 runtime lifetime behavior. Source-file similarity alone does not establish
 bridge ABI or ownership compatibility.

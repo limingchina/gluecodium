@@ -4,8 +4,10 @@ The check builds and runs the same Kotlin/JNI/C++ consumer with output from
 both Gluecodium and RusCodium. It compares every generated path and byte in the
 separate MAIN and COMMON directories. The cases cover a default configuration
 and a second configuration that changes the source package, class, function
-signature, target packages, C++ namespaces and copyright header. Both cases
-exercise the complete emitted runtime and every scalar mapping.
+signature, parameter name, target packages, C++ namespaces and copyright
+header. Both cases exercise the complete emitted runtime and every scalar
+mapping. Two further comparisons cover repeated inputs and a class in the
+same package as `NativeBase`.
 
 Run from the repository root on Linux x86-64 with Rust, Python 3, Java 17, a
 host C++17 compiler, Android SDK API 31 and Android NDK 24.0.8215888. Build the
@@ -37,3 +39,5 @@ emulator execution is a separate gate.
 The check also runs the native command with an empty `PATH` and tests that
 rejected inputs and options preserve both output directories. The optional JSON
 evidence records tool versions, output hashes, source identities and commands.
+The [A1 release evidence](results/a1-evidence.json) records the checked-in
+milestone.

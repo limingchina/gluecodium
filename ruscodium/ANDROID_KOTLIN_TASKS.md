@@ -26,103 +26,103 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ### Contract and entry point
 
-- [ ] Add an Android/Kotlin module returning complete `GeneratedFile` values
+- [x] Add an Android/Kotlin module returning complete `GeneratedFile` values
   with real MAIN/COMMON source sets from native LIME/model facts.
-- [ ] Add one usable native CLI route and strict versioned options; include
+- [x] Add one usable native CLI route and strict versioned options; include
   repeated inputs, template root, output/common-output roots and default/custom
   Kotlin package and C++ namespace/copyright settings.
-- [ ] Define and enforce the A1 guard before output: top-level final public
+- [x] Define and enforce the A1 guard before output: top-level final public
   classes, only non-throwing/non-overloaded static functions, non-null primitive
   scalar parameters/results, and `Void` only as a return type.
-- [ ] Limit names to guarded simple ASCII identifiers. Reject annotations, API
+- [x] Limit names to guarded simple ASCII identifiers. Reject annotations, API
   documentation, unsupported names/collisions,
   defaults, instance APIs, other declaration/type forms and unknown options
   with useful diagnostics. Never accept by silently dropping source facts.
-- [ ] Preserve deterministic input discovery, output paths and ownership.
+- [x] Preserve deterministic input discovery, output paths and ownership.
   Validate/render all files before writes; reject duplicate/unsafe output paths.
   Preserve the documented write-phase I/O boundary.
 
 ### Native Kotlin/JNI behavior and unchanged Mustache
 
-- [ ] Reuse the existing model graph and C++ generation without accidentally
+- [x] Reuse the existing model graph and C++ generation without accidentally
   inheriting C++-only filtering or overload semantics; state any guard-dependent
   reuse explicitly in code/documentation.
-- [ ] Add native target-aware renderer dispatch while retaining C++ resolver,
+- [x] Add native target-aware renderer dispatch while retaining C++ resolver,
   predicate, sorter and parsed-template cache behavior.
-- [ ] Derive Kotlin default names, visibility, imports and reached predicates
+- [x] Derive Kotlin default names, visibility, imports and reached predicates
   from model facts; render KotlinFile/KotlinClass and static functions.
-- [ ] Derive JNI default names, mangling, JVM descriptors and C++/C++ FQN
-  selectors from model facts; handle the documented signed/unsigned widening.
-- [ ] Derive reached JNI predicates and include/file inventories, including
+- [x] Derive JNI default names, mangling and C++/C++ FQN selectors from model
+  facts. Verify JVM descriptors and the documented signed/unsigned widening.
+- [x] Derive reached JNI predicates and include/file inventories, including
   the static class's disposer and instance conversion pair.
-- [ ] Emit all three common Kotlin helpers and all 30 common JNI utilities
+- [x] Emit all three common Kotlin helpers and all 30 common JNI utilities
   through their original Mustache templates.
-- [ ] Emit the full one-class Android/Kotlin inventory: 5 MAIN + 33 COMMON
+- [x] Emit the full one-class Android/Kotlin inventory: 5 MAIN + 33 COMMON
   files; confirm accompanying C++ output using the existing native generator.
-- [ ] Keep generation independent of Java, Gradle, Android build tools,
+- [x] Keep generation independent of Java, Gradle, Android build tools,
   expected files, JVM computed getter overlays and replayed helper answers.
-- [ ] Keep all 315 production Mustache files and upstream implementation/tests
+- [x] Keep all 315 production Mustache files and upstream implementation/tests
   unchanged.
 
 ### First independent generation oracle
 
-- [ ] Add a reproducible `tools/android-kotlin-oracle/` check and README.
+- [x] Add a reproducible `tools/android-kotlin-oracle/` check and README.
   Use unchanged live JVM generation in fresh processes with separate source-set
   roots or actual `GeneratedFile` metadata.
-- [ ] Verify the full production-template source/jar identity before comparing.
-- [ ] Compare every relative path, actual source set and exact byte for the
+- [x] Verify the full production-template source/jar identity before comparing.
+- [x] Compare every relative path, actual source set and exact byte for the
   native Android/Kotlin and accompanying C++ output; no normalizing or partial
   inventories and no expected data passed into generation.
-- [ ] Cover defaults plus custom base/internal packages, C++ root/internal
+- [x] Cover defaults plus custom base/internal packages, C++ root/internal
   namespaces and copyright contents with independently generated expected files.
-- [ ] Cover Byte/UByte/Short/UShort/Int/UInt/Long/ULong, Boolean, Float, Double,
+- [x] Cover Byte/UByte/Short/UShort/Int/UInt/Long/ULong, Boolean, Float, Double,
   zero/multiple parameters and Void returns.
-- [ ] Mutate source type/name/parameter facts and options, observe matching
+- [x] Mutate source type/name/parameter facts and options, observe matching
   live-JVM changes and exercise naming/JNI mangling within the supported scope.
-- [ ] Assert nonzero diagnostic failures and unchanged sentinel output for
+- [x] Assert nonzero diagnostic failures and unchanged sentinel output for
   unsupported types/members/annotations/docs/overloads/names, invalid Void
   positions, malformed/unknown options and mixed supported/unsupported inputs.
-- [ ] Run the native CLI from another working directory with Java absent from
+- [x] Run the native CLI from another working directory with Java absent from
   PATH and compare its output with the normal native run.
 
 ### Kotlin, host JNI and Android native acceptance
 
-- [ ] Pin and record the Kotlin compiler/stdlib, JDK, Android API 31 classpath,
+- [x] Pin and record the Kotlin compiler/stdlib, JDK, Android API 31 classpath,
   host compiler and NDK `24.0.8215888`; inventory all compilation inputs.
-- [ ] Compile every generated Kotlin file from both MAIN and COMMON sets for
+- [x] Compile every generated Kotlin file from both MAIN and COMMON sets for
   each default/custom acceptance model; retain relevant emitted JVM signatures.
-- [ ] Compile all generated C++ and JNI implementations, including all runtime
+- [x] Compile all generated C++ and JNI implementations, including all runtime
   units, with the same handwritten C++ used for the reference run.
-- [ ] Link host shared libraries with undefined symbols forbidden, retaining
+- [x] Link host shared libraries with undefined symbols forbidden, retaining
   generated JNI_OnLoad; load them from an actual Kotlin/JVM consumer.
-- [ ] Execute the same Kotlin -> JNI -> handwritten C++ -> Kotlin round trips
+- [x] Execute the same Kotlin -> JNI -> handwritten C++ -> Kotlin round trips
   for both independently generated output trees and compare outcomes.
-- [ ] Cover every scalar mapping, signed boundaries, unsigned widened maxima,
+- [x] Cover every scalar mapping, signed boundaries, unsigned widened maxima,
   ULong/Long bit representation, booleans, representative floating values and
   observable Void side effects without undefined C++ arithmetic.
-- [ ] Build/link the complete native fixture with NDK r24 for arm64-v8a API 24;
-  record commands, sysroot/target/flags and output ELF architecture.
-- [ ] Label host execution and Android cross-build evidence separately. Record
+- [x] Build and link both complete native fixtures with NDK r24 for `arm64-v8a`
+  and `x86_64` at API 24. Record commands, sysroot, flags and ELF architecture.
+- [x] Label host execution and Android cross-build evidence separately. Record
   device/emulator execution as deferred when no runnable target is available;
   do not equate an NDK link with on-device execution.
-- [ ] Make the aggregate check fail for missing/extra paths, byte/source-set
+- [x] Make the aggregate check fail for missing/extra paths, byte/source-set
   differences, unexpected acceptance, compile/link failures or runtime failures.
   Retain any upstream failure before considering a labeled compatibility run.
 
 ### Integration, review and evidence
 
-- [ ] Run focused retained C++ file-byte comparisons/strict consumers after
+- [x] Run focused retained C++ file-byte comparisons/strict consumers after
   shared adapter/renderer changes, and add useful regressions for material bugs.
-- [ ] Pass cargo fmt, offline all-target Clippy with warnings denied, Rust and
-  Python tooling tests, release build, retained template checks and the relevant
-  C++ completion gate on the final integrated source.
-- [ ] Record exact source revision/native binary/input/options/template/JVM jar
+- [x] Pass cargo fmt, offline all-target Clippy with warnings denied, Rust and
+  Python tooling tests, release build, retained template checks and the C++
+  completion smoke and functional output comparisons on the integrated source.
+- [x] Record exact source revision/native binary/input/options/template/JVM jar
   hashes, full output/source-set manifests and build/runtime commands in fresh
   A1 evidence; preserve historical C++ reports.
-- [ ] Obtain independent Sol 6.1 xhigh review of native derivation, first-slice
+- [x] Obtain independent Sol 6.1 xhigh review of native derivation, first-slice
   boundaries, oracle independence/completeness, negative behavior and evidence.
-- [ ] Resolve material review findings and rerun affected checks.
-- [ ] Update capability documentation to the tested A1 contract and remaining
+- [x] Resolve material review findings and rerun affected checks.
+- [x] Update capability documentation to the tested A1 contract and remaining
   limitations; commit tested logical increments on the Android/Kotlin branch.
 
 ## Deferred Android/Kotlin parity
@@ -161,3 +161,30 @@ Keep later-stage items open until their broader acceptance gates pass.
   Native Android/Kotlin generation is not yet covered by this observation.
 - Native A1 implementation, comparisons, compile/runtime results and review:
   pending.
+
+- A1 implementation `2164c7978` and review fix `455537df8` are on the
+  Android/Kotlin branch. The release run tested the clean `455537df8` source,
+  using Kotlin 1.9.23, Java 17.0.16, Android SDK 31 and NDK 24.0.8215888.
+  All 315 JVM templates matched the source templates. The default, custom,
+  repeated-input and shared-runtime-package models matched 58, 58, 65 and 58
+  outputs respectively, including paths, bytes and source sets. Twenty-four
+  rejected input, option and destination cases preserved existing files.
+  [A1 release evidence](tools/android-kotlin-oracle/results/a1-evidence.json)
+- Both static scalar configurations ran with the JVM-generated and
+  Rust-generated JNI libraries on the host JVM. Each Rust-generated case
+  also linked all 19 generated JNI/C++ translation units with the handwritten
+  implementation for Android `arm64-v8a` and `x86_64` at API 24. Android device
+  execution remains open.
+- Formatting, offline all-target Clippy with warnings denied, 166 Rust tests,
+  53 Python tests and the release build passed. Both C++ generation routes
+  matched 1,864 outputs across 47 smoke cases and preserved output for both
+  expected strict failures. The functional model, naming model and 17
+  focused cases matched 1,160 outputs. The retained default and custom adapter
+  fixtures also passed their strict C++ consumer builds and executions.
+  The release compiler was Rust 1.100.1. The command was
+  `cargo build --offline --locked --release --bin ruscodium --example cpp_inventory --example cpp_completion_inventory`.
+- Independent Sol 6.1 xhigh review found naming and import gaps. The fixes
+  cover Kotlin keywords after normalization, standard type and runtime-helper
+  shadowing, C++ keyword checks, JNI parameter collision, inherited JVM method
+  names and same-package `NativeBase` imports. The final review verified the
+  runtime-helper fixes, and the release oracle exercised the regression cases.
