@@ -1,0 +1,39 @@
+# Android/Kotlin static scalar oracle
+
+The check builds and runs the same Kotlin/JNI/C++ consumer with output from
+both Gluecodium and RusCodium. It compares every generated path and byte in the
+separate MAIN and COMMON directories. The cases cover a default configuration
+and a second configuration that changes the source package, class, function
+signature, target packages, C++ namespaces and copyright header. Both cases
+exercise the complete emitted runtime and every scalar mapping.
+
+Run from the repository root on Linux x86-64 with Rust, Python 3, Java 17, a
+host C++17 compiler, Android SDK API 31 and Android NDK 24.0.8215888. Build the
+JVM distribution with `./gradlew :gluecodium:installDist`. Pass the directory
+containing the Kotlin compiler and its dependencies, such as the Gradle 8.9
+`lib` directory. The check records the Kotlin compiler and stdlib used.
+
+```sh
+cargo build --locked --release --manifest-path ruscodium/Cargo.toml
+ruscodium/tools/android-kotlin-oracle/check \
+  --kotlin-lib "$KOTLIN_COMPILER_LIB" \
+  --evidence /tmp/android-kotlin-oracle.json
+```
+
+The script reads `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_NDK_HOME` and `CXX`.
+Pass `--help` for the equivalent command options and custom JVM distribution
+or Rust binary locations. In the provisioned workspace, source
+`/workspace/.android-env/activate` and `/workspace/.ruscodium-env/activate`.
+The cached compiler libraries are in the Gradle 8.9 distribution under
+`/workspace/.gluecodium-env/gradle/wrapper/dists`.
+
+The check requires every packaged JVM template to match the source template.
+It compiles all generated Kotlin and C++/JNI translation units, compares JVM
+signatures, runs JNI with `-Xcheck:jni`, and links the native output for
+`arm64-v8a` and `x86_64` at API 24. The NDK results verify linking, ELF
+architecture and JNI exports. The consumer runs on the host JVM. Device or
+emulator execution is a separate gate.
+
+The check also runs the native command with an empty `PATH` and tests that
+rejected inputs and options preserve both output directories. The optional JSON
+evidence records tool versions, output hashes, source identities and commands.

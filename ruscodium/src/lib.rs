@@ -85,6 +85,9 @@ pub struct Decl {
 pub struct File {
     pub path: String,
     pub auxiliary: bool,
+    /// Lexical provenance retained for bounded backends that exclude quoted names.
+    #[serde(skip_serializing)]
+    pub contains_quoted_identifiers: bool,
     pub package: String,
     pub imports: Vec<String>,
     pub declarations: Vec<Decl>,
@@ -1060,6 +1063,9 @@ impl<'a> Parser<'a> {
 }
 pub fn parse(path: &str, src: &str, auxiliary: bool) -> Result<File, String> {
     let t = lex(path, src)?;
+    let contains_quoted_identifiers = t
+        .iter()
+        .any(|token| token.kind == "id" && token.text.starts_with('`'));
     let mut p = Parser { path, src, t, i: 0 };
     p.expect("package")?;
     let package = p.qualified()?;
@@ -1079,6 +1085,7 @@ pub fn parse(path: &str, src: &str, auxiliary: bool) -> Result<File, String> {
     Ok(File {
         path: path.into(),
         auxiliary,
+        contains_quoted_identifiers,
         package,
         imports,
         declarations,
@@ -1679,6 +1686,7 @@ fn resolve_impl(model: &mut Model, allow_duplicate_members: bool) -> Result<(), 
     Ok(())
 }
 
+pub mod android_kotlin;
 pub mod cpp;
 pub mod cpp_adapter;
 pub mod cpp_generation;

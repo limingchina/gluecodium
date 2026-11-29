@@ -29,7 +29,8 @@ The JSON has `schema_version: 1`, ordered source files, declarations, type refer
 | Resolution | Global and nested type lookup, explicit imports and all enclosing scopes participate in ambiguity detection. Auxiliary files resolve but are not generated. Duplicate named declarations, duplicate parameter/member names, duplicate signatures including alias equivalents, basic type arity, alias/inheritance cycles, inheritance target kinds, field constructor references, throws target kinds, direct invalid Void positions and non-nullable null defaults are checked. This is a subset of JVM validators; defaults and constant references, platform filtering is incomplete. |
 | JSON | Versioned, deterministic output for a fixed set of canonical input paths. Source paths are absolute, so output differs when inputs are located elsewhere. |
 | C++ | Experimental single `api.hpp`, using LIME package components as C++ namespaces and LIME names as identifiers. Classes/interfaces use virtual methods, virtual destructors and `shared_ptr` references; named constructors become static factory declarations. Struct fields, enums without explicit values, aliases, lambdas, ordinary properties, primitives, strings, blobs, standard containers and nullable values have standalone C++17 mappings. Top-level cross-file dependencies are ordered. No Gluecodium runtime or ABI compatibility is claimed. |
-| Remaining targets | Java/Kotlin/JNI, Swift/CBridge and Dart/FFI are not implemented. |
+| Android/Kotlin | `compile-android-kotlin` generates Kotlin, JNI and C++ for the initial static scalar subset described below. |
+| Remaining targets | Java, Swift/CBridge and Dart/FFI are planned backends. |
 
 The preview C++ generator rejects annotations, external descriptors, throws, inheritance, explicit initializers, runtime types (`Date`, `Duration`, `Locale`), references to auxiliary or nested declarations, C++ reserved identifiers, and cyclic by-value dependencies. Some other constructs such as constants, struct instance methods and field constructors are also rejected. Ordered Set elements and Map keys are limited to non-null primitive, string, and enum types; aliases and value types are rejected because their ordering is not established. It renders before creating the output directory, so a backend diagnostic does not leave generated files. Nested declarations can be emitted, but references to them are currently rejected. The output is an API sketch rather than Gluecodium-compatible generated code. Do not use it for production integration.
 
@@ -64,6 +65,45 @@ test results and tested revision.
 The [adapter oracle](tools/frontend-adapter-oracle/README.md) and
 [enum-error oracle](tools/enum-errors-oracle/README.md) retain the earlier
 model projections, source mutations and strict C++ consumers as regressions.
+
+## Android/Kotlin
+
+From the `ruscodium` directory, generate Kotlin bindings, JNI and C++ together.
+
+```sh
+cargo run --release -- compile-android-kotlin \
+  --input tools/android-kotlin-oracle/ScalarProbe.lime \
+  --templates ../gluecodium/src/main/resources/templates \
+  --output out-android --common-output out-android-common
+```
+
+Use `--input` repeatedly for several LIME inputs. With `--common-output`
+omitted, both source sets go to `--output`. The command renders the original
+Mustache templates and runs without a JVM or the Android SDK.
+
+The first increment supports top-level final classes with non-overloaded static
+functions over non-null primitive scalars and `Void` returns. Supply the C++
+method implementations when building the JNI library. An optional `--options`
+JSON file configures the Kotlin packages, C++ namespaces and copyright text.
+
+```json
+{
+  "schema": "gluecodium.android-kotlin.options",
+  "version": 1,
+  "kotlin_base_package": ["com", "example"],
+  "kotlin_internal_package": [],
+  "cpp_root_namespace": [],
+  "cpp_internal_namespace": [],
+  "copyright_header": null
+}
+```
+
+The [Android/Kotlin plan](ANDROID_KOTLIN_PLAN.md) and
+[task list](ANDROID_KOTLIN_TASKS.md) define the admitted input and wider
+roadmap. The [oracle](tools/android-kotlin-oracle/README.md) compares whole
+output trees with the JVM generator and builds and runs the JNI consumer.
+
+## Performance
 
 The [original performance experiment](PERFORMANCE.md) compares real Kotlin/JVM and
 release Rust C++ pipelines with matched outputs, fresh-process runtime, CPU and

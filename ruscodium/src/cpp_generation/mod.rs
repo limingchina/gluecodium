@@ -93,7 +93,7 @@ fn identifier(s: &str) -> bool {
         .is_some_and(|c| c == '_' || unicode_ident::is_xid_start(c))
         && chars.all(|c| c == '_' || unicode_ident::is_xid_continue(c))
 }
-fn cpp_identifier(s: &str) -> bool {
+pub(crate) fn cpp_identifier(s: &str) -> bool {
     identifier(s)
         && ![
             "alignas",
@@ -920,7 +920,7 @@ fn safe_relative(path: &Path) -> bool {
 /// Preflight paths and existing components before creating any directories.
 /// Individual I/O failures during the subsequent write phase are reported, but
 /// are not rolled back.
-pub fn write_files(output: impl AsRef<Path>, files: &[GeneratedFile]) -> Result<(), String> {
+pub fn preflight_files(output: impl AsRef<Path>, files: &[GeneratedFile]) -> Result<(), String> {
     let output = output.as_ref();
     let mut seen = BTreeSet::new();
     for file in files {
@@ -933,8 +933,22 @@ pub fn write_files(output: impl AsRef<Path>, files: &[GeneratedFile]) -> Result<
     }
     check_no_symlinks(output)?;
     for file in files {
-        check_no_symlinks(&output.join(&file.path))?;
+        let path = output.join(&file.path);
+        check_no_symlinks(&path)?;
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => {
+                return Err(format!("output file is a directory {}", path.display()))
+            }
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(format!("output path {}: {e}", path.display())),
+        }
     }
+    Ok(())
+}
+pub fn write_files(output: impl AsRef<Path>, files: &[GeneratedFile]) -> Result<(), String> {
+    let output = output.as_ref();
+    preflight_files(output, files)?;
     for file in files {
         let path = output.join(&file.path);
         fs::create_dir_all(path.parent().ok_or("output path has no parent")?)
@@ -959,6 +973,12 @@ fn check_no_symlinks(path: &Path) -> Result<(), String> {
                     "output path contains symlink {}",
                     current.display()
                 ))
+            }
+            Ok(metadata) if current != path && !metadata.is_dir() => {
+                return Err(format!(
+                    "output parent is not a directory {}",
+                    current.display()
+                ));
             }
             Ok(_) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),

@@ -1,5 +1,6 @@
 //! A bounded Trimou-compatible renderer for explicit reference snapshots.
 mod graph;
+pub(crate) mod native_android;
 pub(crate) mod native_comments;
 pub mod native_controls;
 pub mod native_cpp;
@@ -88,6 +89,7 @@ fn render_impl(root: &Path, request: &Value, copyright: Option<Value>) -> Result
         graph: &graph,
         hooks: &hooks,
         native_cpp: native_cpp.as_ref(),
+        native_android: None,
         native_predicates,
         native_sorters,
         copyright: copyright.as_ref(),
@@ -108,6 +110,7 @@ pub(crate) struct PreparedRenderer {
     root: PathBuf,
     graph: Graph,
     native_cpp: native_cpp::NativeCppResolver,
+    native_android: Option<native_android::Resolver>,
     native_predicates: bool,
     native_sorters: bool,
     copyright: Value,
@@ -142,12 +145,23 @@ impl PreparedRenderer {
             root,
             graph,
             native_cpp,
+            native_android: None,
             native_predicates,
             native_sorters,
             copyright,
             hooks: json!({}),
             cache: BTreeMap::new(),
         })
+    }
+    pub(crate) fn set_android_target(
+        &mut self,
+        target: native_android::Target,
+        base_package: Vec<String>,
+    ) {
+        self.native_android = Some(native_android::Resolver {
+            target,
+            base_package,
+        });
     }
     pub(crate) fn render(&mut self, name: &str, data: Value) -> Result<String, String> {
         self.graph.validate(&data)?;
@@ -156,6 +170,7 @@ impl PreparedRenderer {
             graph: &self.graph,
             hooks: &self.hooks,
             native_cpp: Some(&self.native_cpp),
+            native_android: self.native_android.as_ref(),
             native_predicates: self.native_predicates,
             native_sorters: self.native_sorters,
             copyright: Some(&self.copyright),
@@ -263,6 +278,7 @@ struct Engine<'a> {
     graph: &'a Graph,
     hooks: &'a Value,
     native_cpp: Option<&'a native_cpp::NativeCppResolver>,
+    native_android: Option<&'a native_android::Resolver>,
     native_predicates: bool,
     native_sorters: bool,
     copyright: Option<&'a Value>,
@@ -402,6 +418,17 @@ impl Engine<'_> {
                     break;
                 }
                 Ok(None) => {}
+                // A template's surrounding map supplies lexical context even
+                // when the guarded model node has no such Java property.
+                Err(_)
+                    if self.native_android.is_some()
+                        && !explicit
+                        && self.frames.iter().any(|outer| {
+                            outer
+                                .value
+                                .as_object()
+                                .is_some_and(|m| m.contains_key(&parts[0]))
+                        }) => {}
                 Err(e) => return Err(e),
             }
             if explicit {
@@ -486,6 +513,12 @@ impl Engine<'_> {
         } else {
             "name".into()
         };
+        if let Some(android) = &self.native_android {
+            let cpp = self.native_cpp.ok_or("missing C++ resolver")?;
+            return android
+                .resolve(self.graph, cpp, &resolver, &mode, &receiver)
+                .map(|result| result.map(Value::String).unwrap_or(Value::Null));
+        }
         if let Some(native) = &self.native_cpp {
             return native
                 .resolve(self.graph, &resolver, &mode, &receiver)
@@ -520,6 +553,9 @@ impl Engine<'_> {
         )
     }
     fn predicate(&self, name: &str, receiver: &Value) -> Result<bool, String> {
+        if let Some(android) = &self.native_android {
+            return android.predicate(self.graph, name, receiver);
+        }
         if self.native_predicates {
             return native_controls::predicate(self.graph, name, receiver);
         }
@@ -535,6 +571,9 @@ impl Engine<'_> {
         .ok_or_else(|| format!("predicate {name} result must be boolean"))
     }
     fn require_predicate(&self, name: &str) -> Result<(), String> {
+        if let Some(android) = &self.native_android {
+            return android.require_predicate(name);
+        }
         if self.native_predicates {
             return native_controls::require_predicate(name);
         }
@@ -581,6 +620,30 @@ impl Engine<'_> {
                 .property(value, "toString")?
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .ok_or_else(|| "unsupported enum string conversion".into()),
+            Value::Object(m)
+                if self.native_android.is_some()
+                    && m.get("$ref")
+                        .and_then(Value::as_str)
+                        .and_then(|id| self.graph.nodes.get(id))
+                        .is_some_and(|n| n.class.ends_with(".LimePath")) =>
+            {
+                let head = self
+                    .graph
+                    .property(value, "head")?
+                    .ok_or("missing path head")?;
+                let tail = self
+                    .graph
+                    .property(value, "tail")?
+                    .ok_or("missing path tail")?;
+                Ok(head
+                    .as_array()
+                    .ok_or("invalid path head")?
+                    .iter()
+                    .chain(tail.as_array().ok_or("invalid path tail")?)
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("."))
+            }
             Value::Object(_) | Value::Array(_) => {
                 Err("unsupported object string conversion".into())
             }
@@ -1097,6 +1160,36 @@ mod prepared_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn adjacent_inline_definitions_follow_trimou_line_removal() {
+        let root = std::env::temp_dir().join(format!(
+            "ruscodium-adjacent-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let cases = [
+            ("{{#one}}\nX\n{{/one}}{{!comment}}{{+p}}A{{/p}}{{+q}}B{{/q}}\nY", "X\nY"),
+            ("{{#one}}\nX\n{{/one}}{{!comment}}{{+p}}A{{/p}}{{!separator}}{{+q}}{{#one}}B{{/one}}{{/q}}\nY", "X\nY"),
+            ("{{#one}}\nX\n{{/one}}{{!comment}}{{+p}}A{{/p}} {{!separator}}  {{+q}}{{#one}}B{{/one}}{{/q}}\nY", "X\nY"),
+            ("{{+p}}A{{/p}}{{+q}}B{{/q}}\nY", "Y"),
+            ("{{+p}}A{{/p}}{{!separator}}{{+q}}B{{/q}}\nY", "Y"),
+            ("A{{+p}}P{{/p}}{{+q}}Q{{/q}}\nY", "A\nY"),
+            ("{{!prefix}}{{+p}}A{{/p}}x{{+q}}B{{/q}}\nY", "x\nY"),
+            ("{{!prefix}}{{+p}}A{{/p}}{{+q}}B{{/q}}\r\nY", "Y"),
+        ];
+        for (source, expected) in cases {
+            fs::write(root.join("entry.mustache"), source).unwrap();
+            let request = json!({"schema":"gluecodium.template.render-request","version":1,"template":"entry","data":{"one":true}});
+            assert_eq!(
+                render(&root, &request).unwrap(),
+                expected,
+                "source: {source}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn cached_partials_preserve_definitions_and_isolate_each_render() {

@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Compare native Android/Kotlin output to a live JVM build and test its JNI ABI."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+RUST = REPO / 'ruscodium'
+TEMPLATES = REPO / 'gluecodium/src/main/resources/templates'
+JVM_LIB = REPO / 'gluecodium/build/install/gluecodium/lib'
+ARCHITECTURES = {
+    'aarch64-linux-android24': 'AArch64',
+    'x86_64-linux-android24': 'Advanced Micro Devices X86-64',
+}
+DEFAULT_OPTIONS = {'schema': 'gluecodium.android-kotlin.options', 'version': 1}
+CUSTOM_OPTIONS = {
+    **DEFAULT_OPTIONS,
+    'kotlin_base_package': ['org', 'acme'],
+    'kotlin_internal_package': ['bridge'],
+    'cpp_root_namespace': ['outer', 'api'],
+    'cpp_internal_namespace': ['outer', 'detail'],
+    'copyright_header': 'Copyright 2026 Android/Kotlin oracle\nMultiline test header',
+}
+
+
+def digest(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def file_hashes(paths, root):
+    return {p.relative_to(root).as_posix(): digest(p.read_bytes()) for p in sorted(paths)}
+
+
+def manifest(directory):
+    return file_hashes((p for p in directory.rglob('*') if p.is_file()), directory)
+
+
+class Oracle:
+    def __init__(self, args, work):
+        self.args = args
+        self.work = work
+        self.commands = []
+        self.java = args.java_home / 'bin/java'
+        self.javap = args.java_home / 'bin/javap'
+        self.android_jar = args.android_sdk / 'platforms/android-31/android.jar'
+        self.ndk_bin = args.ndk / 'toolchains/llvm/prebuilt/linux-x86_64/bin'
+        libraries = sorted(args.kotlin_lib.glob('kotlin-stdlib*.jar'))
+        libraries = [p for p in libraries if re.fullmatch(r'kotlin-stdlib(?:-[0-9.]+)?\.jar', p.name)]
+        if len(libraries) != 1:
+            raise ValueError(f'expected exactly one Kotlin standard library in {args.kotlin_lib}')
+        self.stdlib = libraries[0]
+        self.kotlinc = [self.java, '-cp', f'{args.kotlin_lib}/*', 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler']
+
+    def run(self, *command, env=None, failure=None, cwd=None):
+        command = [str(arg) for arg in command]
+        cwd = self.work if cwd is None else cwd
+        result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
+        self.commands.append({'argv': command, 'cwd': str(cwd), 'exit_code': result.returncode,
+                              'empty_path': env is not None and not env.get('PATH')})
+        output = result.stdout + result.stderr
+        if failure is not None:
+            if result.returncode == 0 or not re.search(failure, result.stderr, re.IGNORECASE):
+                raise ValueError(f'expected diagnostic {failure!r} from {command!r}, got {output!r}')
+        elif result.returncode:
+            raise ValueError(f'{command!r} exited {result.returncode}\n{output}')
+        return output
+
+    def reference_manifest(self):
+        generator_jars = sorted(self.args.jvm_lib.glob('gluecodium-*.jar'))
+        if len(generator_jars) != 1:
+            raise ValueError(f'expected one Gluecodium generator jar in {self.args.jvm_lib}')
+        expected = file_hashes(TEMPLATES.rglob('*.mustache'), TEMPLATES.parent)
+        with ZipFile(generator_jars[0]) as jar:
+            packaged = {n: digest(jar.read(n)) for n in jar.namelist()
+                        if n.startswith('templates/') and n.endswith('.mustache')}
+        compare('JVM jar templates', expected, packaged)
+        return expected
+
+    def native(self, sources, main, common, options=None, **kwargs):
+        inputs = [flag for source in sources for flag in ('--input', source)]
+        options = ['--options', options] if options is not None else []
+        return self.run(self.args.binary, 'compile-android-kotlin', *inputs, '--templates', TEMPLATES,
+                        '--output', main, '--common-output', common, *options, **kwargs)
+
+    def reference(self, sources, main, common, options):
+        custom = []
+        for key, flag in [('kotlin_base_package', '-kotlinpackage'),
+                          ('kotlin_internal_package', '-kotlinintpackage'),
+                          ('cpp_root_namespace', '-cppnamespace'),
+                          ('cpp_internal_namespace', '-intnamespace')]:
+            if key in options:
+                custom.extend([flag, '.'.join(options[key])])
+        if 'copyright_header' in options:
+            copyright_file = sources[0].parent / 'copyright.txt'
+            copyright_file.write_text(options['copyright_header'], encoding='utf-8')
+            custom.extend(['-copyright', copyright_file])
+        inputs = [flag for source in sources for flag in ('-input', source)]
+        self.run(self.java, f'-Duser.home={self.work}', '-cp', f'{self.args.jvm_lib}/*',
+                 'com.here.gluecodium.Gluecodium', *inputs, '-generators', 'cpp,android-kotlin',
+                 '-output', main, '-commonoutput', common, *custom)
+
+    def compare_generation(self, folder, sources, options):
+        option_file = folder / 'options.json'
+        option_file.write_text(json.dumps(options), encoding='utf-8')
+        jvm = (folder / 'jvm-main', folder / 'jvm-common')
+        native = (folder / 'native-main', folder / 'native-common')
+        self.reference(sources, *jvm, options)
+        self.native(sources, *native, option_file if options != DEFAULT_OPTIONS else None)
+        files = {}
+        for kind, expected, actual in zip(('MAIN', 'COMMON'), jvm, native):
+            files[kind] = manifest(expected)
+            compare(f'{folder.name} {kind}', files[kind], manifest(actual))
+        return files, jvm, native
+
+    def build_consumer(self, output, main, common, kotlin_name, cpp_name, pair_name, pair_type, android):
+        output.mkdir()
+        kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
+        implementation = sorted(p for directory in (main, common) for p in directory.rglob('*.cpp'))
+        if len(kotlin) != 4 or len(implementation) != 19:
+            raise ValueError(f'expected 4 Kotlin files and 19 C++/JNI translation units in {output}')
+        kotlin_consumer = output / 'Consumer.kt'
+        kotlin_consumer.write_text(
+            (HERE / 'Consumer.kt').read_text(encoding='utf-8')
+            .replace('com.example.sample.binding.ScalarProbe', kotlin_name)
+            .replace('Api.combine(', f'Api.{pair_name}('), encoding='utf-8')
+        classes = output / 'classes'
+        self.run(*self.kotlinc, '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath',
+                 f'{self.stdlib}:{self.android_jar}', '-d', classes, *kotlin, kotlin_consumer)
+        descriptors = self.run(self.javap, '-classpath', classes, '-s', kotlin_name)
+        cpp_pair_name = {'combine': 'combine', 'mergePair': 'merge_pair'}[pair_name]
+        flags = ['-std=c++17', '-shared', '-fPIC', '-pthread', '-Wl,--no-undefined',
+                 *(f'-I{directory / include}' for directory in (main, common)
+                   for include in ('cpp/include', 'android-kotlin/jni')),
+                 f'-DORACLE_API_HEADER="{"/".join(cpp_name)}.h"',
+                 f'-DORACLE_API_CLASS={"::".join(cpp_name)}', f'-DORACLE_PAIR_TYPE={pair_type}',
+                 f'-DORACLE_PAIR_NAME={cpp_pair_name}', *implementation, HERE / 'consumer.cpp']
+        host_library = output / 'libprobe.so'
+        self.run(self.args.cxx, *flags, f'-I{self.args.java_home / "include"}',
+                 f'-I{self.args.java_home / "include/linux"}', '-o', host_library)
+        round_trip = self.run(self.java, '-Xcheck:jni', '-cp', f'{classes}:{self.stdlib}',
+                              'ConsumerKt', host_library)
+        if round_trip.strip() != 'Kotlin/JNI round trip passed':
+            raise ValueError(f'unexpected host JVM result: {round_trip!r}')
+        android_results = {}
+        if android:
+            for target, architecture in ARCHITECTURES.items():
+                library = output / f'libprobe-{target}.so'
+                self.run(self.ndk_bin / f'{target}-clang++', *flags, '-o', library)
+                elf_header = self.run(self.ndk_bin / 'llvm-readelf', '-h', library)
+                symbols = set(self.run(self.ndk_bin / 'llvm-nm', '-D', '--defined-only', library).split())
+                prefix = f'Java_{kotlin_name.replace(".", "_")}_'
+                if architecture not in elf_header or 'JNI_OnLoad' not in symbols or prefix + 'store' not in symbols:
+                    raise ValueError(f'wrong Android architecture or missing generated JNI exports in {library}')
+                android_results[target] = {'architecture': architecture, 'sha256': digest(library.read_bytes())}
+        return {'kotlin_and_cpp_inputs': [str(p) for p in [*kotlin, *implementation]],
+                'javap': descriptors, 'host_round_trip': round_trip.strip(), 'android': android_results}
+
+    def positive(self, case, source_contents, options, kotlin_name, cpp_name, pair_name, pair_type):
+        folder = self.work / case
+        folder.mkdir()
+        source = folder / (cpp_name[-1] + '.lime')
+        source.write_text(source_contents, encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], options)
+        for kind, count in [('MAIN', 5), ('COMMON', 33)]:
+            if sum(path.startswith('android-kotlin/') for path in files[kind]) != count:
+                raise ValueError(f'{case} {kind} reference Android/Kotlin inventory size changed')
+        if sum(len(paths) for paths in files.values()) != 58:
+            raise ValueError(f'{case} combined JVM inventory size changed')
+        # Verify the ordinary single-root CLI path on an isolated working directory and empty PATH.
+        if case == 'default':
+            flat = folder / 'flat'
+            self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                     '--output', flat, cwd=folder, env={'PATH': ''})
+            compare('flat CLI output', files['MAIN'] | files['COMMON'], manifest(flat))
+        reference = self.build_consumer(folder / 'jvm-build', *jvm,
+                                        kotlin_name, cpp_name, pair_name, pair_type, android=False)
+        native_build = self.build_consumer(folder / 'native-build', *native,
+                                           kotlin_name, cpp_name, pair_name, pair_type, android=True)
+        if reference['javap'] != native_build['javap']:
+            raise ValueError(f'{case} JVM signature mismatch')
+        print(f'{case}: all 58 files match, Kotlin/JNI host calls pass, arm64 and x86_64 Android links pass', flush=True)
+        return {'inputs': manifest_inputs(folder), 'outputs': files, 'reference': reference, 'native': native_build}
+
+    def repeated_inputs(self, original):
+        folder = self.work / 'multiple'
+        folder.mkdir()
+        first, second = folder / 'ScalarProbe.lime', folder / 'Marker.lime'
+        first.write_text(original, encoding='utf-8')
+        second.write_text('package sample.other\nclass Marker { static fun enabled(): Boolean }\n', encoding='utf-8')
+        files, _, _ = self.compare_generation(folder, [first, second], DEFAULT_OPTIONS)
+        if 'android-kotlin/com/example/sample/other/Marker.kt' not in files['MAIN']:
+            raise ValueError('the second input produced no Kotlin API')
+        print(f'multiple inputs: all {sum(len(paths) for paths in files.values())} files match', flush=True)
+        return {'inputs': manifest_inputs(folder), 'outputs': files}
+
+    def same_native_base_package(self, original):
+        folder = self.work / 'same-native-base-package'
+        folder.mkdir()
+        source = folder / 'ScalarProbe.lime'
+        source.write_text(original, encoding='utf-8')
+        options = {**DEFAULT_OPTIONS, 'kotlin_internal_package': ['sample', 'binding']}
+        files, _, _ = self.compare_generation(folder, [source], options)
+        print('class and NativeBase in the same package: all files match', flush=True)
+        return {'inputs': manifest_inputs(folder), 'outputs': files}
+
+    def negatives(self, original):
+        folder = self.work / 'negative'
+        folder.mkdir()
+        source = folder / 'Rejected.lime'
+        accepted = folder / 'ScalarProbe.lime'
+        accepted.write_text(original, encoding='utf-8')
+        main, common = folder / 'main', folder / 'common'
+        for directory in (main, common):
+            directory.mkdir()
+            (directory / 'sentinel').write_text('preserve this output\n', encoding='utf-8')
+        expected = manifest(main)
+        cases = {
+            'nullable scalar': ('class Rejected { static fun test(value: Int?): Int }', 'nullable|scalar|type'),
+            'string scalar': ('class Rejected { static fun test(value: String): Int }', 'scalar|type'),
+            'instance method': ('class Rejected { fun test(): Int }', 'static|method|function'),
+            'non-class root': ('enum Rejected { RED }', 'class|enum'),
+            'annotation': ('@Kotlin(Skip)\nclass Rejected { static fun test(): Int }', 'annotat|attribute|plain'),
+            'API documentation': ('// Doc.\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
+            'overloads': ('class Rejected { static fun test(v: Int): Int static fun test(v: Double): Double }', 'overload|duplicate|colli'),
+            'Kotlin keyword': ('class Rejected { static fun when(): Int }', 'identif|name|keyword|reserved'),
+            'Kotlin reserved keyword': ('class Rejected { static fun typeof(): Int }', 'identif|name|keyword|reserved'),
+            'C++ keyword method': ('class Rejected { static fun constexpr(): Int }', 'identif|name|keyword|reserved'),
+            'C++ keyword parameter': ('class Rejected { static fun test(nullptr: Int): Int }', 'identif|name|keyword|reserved'),
+            'Kotlin scalar shadowing': ('class int { static fun test(v: Int): Int }', 'reserved|name|shadow'),
+            'Kotlin inherited method': ('class Rejected { static fun toString(): Int }', 'method|name|reserved'),
+            'JNI parameter collision': ('class Rejected { static fun test(x: Int, jx: Int): Int }', 'parameter|colli'),
+            'Void parameter': ('class Rejected { static fun test(v: Void) }', 'void|type|scalar'),
+        }
+        outcomes = {}
+        for name, (declaration, error) in cases.items():
+            source.write_text(f'package sample.rejected\n{declaration}\n', encoding='utf-8')
+            outcome = self.native([accepted, source], main, common, failure=error).strip()
+            outcomes[name] = {'sha256': digest(source.read_bytes()), 'diagnostic': outcome}
+            compare(f'{name} MAIN unchanged', expected, manifest(main))
+            compare(f'{name} COMMON unchanged', expected, manifest(common))
+        option_file = folder / 'options.json'
+        for name, payload, error in [
+            ('invalid options', '{', 'json|option'),
+            ('unknown option', json.dumps({**DEFAULT_OPTIONS, 'unknown': True}), 'unknown|option'),
+            ('normalized keyword package',
+             json.dumps({**DEFAULT_OPTIONS, 'kotlin_base_package': ['w_hen']}), 'package|name|reserved'),
+        ]:
+            option_file.write_text(payload, encoding='utf-8')
+            outcome = self.native([accepted], main, common, option_file, failure=error).strip()
+            outcomes[name] = {'sha256': digest(option_file.read_bytes()), 'diagnostic': outcome}
+            compare(f'{name} MAIN unchanged', expected, manifest(main))
+            compare(f'{name} COMMON unchanged', expected, manifest(common))
+        linked_common = folder / 'linked-common'
+        linked_common.symlink_to(common, target_is_directory=True)
+        outcome = self.native([accepted], main, linked_common, failure='symlink').strip()
+        outcomes['symlinked common output'] = {'diagnostic': outcome}
+        compare('symlinked output MAIN unchanged', expected, manifest(main))
+        compare('symlinked output COMMON unchanged', expected, manifest(common))
+        blocked_file = common / 'cpp/include/DurationHash.h'
+        blocked_file.mkdir(parents=True)
+        outcome = self.native([accepted], main, common, failure='output file is a directory').strip()
+        outcomes['common destination is a directory'] = {'diagnostic': outcome}
+        compare('blocked output MAIN unchanged', expected, manifest(main))
+        compare('blocked output COMMON unchanged', expected, manifest(common))
+        print(f'{len(outcomes)} rejected cases leave both output trees unchanged', flush=True)
+        return outcomes
+
+
+def manifest_inputs(folder):
+    return file_hashes((p for p in folder.iterdir() if p.is_file()), folder)
+
+
+def compare(label, expected, actual):
+    missing = sorted(expected.keys() - actual.keys())
+    extra = sorted(actual.keys() - expected.keys())
+    changed = sorted(path for path in expected.keys() & actual.keys() if expected[path] != actual[path])
+    if missing or extra or changed:
+        raise ValueError(f'{label} differs\n  missing: {missing}\n  extra: {extra}\n  changed: {changed}')
+
+
+def main(args, work):
+    oracle = Oracle(args, work)
+    templates = oracle.reference_manifest()
+    original = (HERE / 'ScalarProbe.lime').read_text(encoding='utf-8')
+    custom = (original.replace('sample.binding', 'alternate.binding').replace('ScalarProbe', 'AltProbe')
+              .replace('combine(left_value: Int, right: Int): Int',
+                       'mergePair(initial_value: Long, right: Long): Long'))
+    evidence = {
+        'source_revision': oracle.run('git', 'rev-parse', 'HEAD', cwd=REPO).strip(),
+        'source_status': oracle.run('git', 'status', '--porcelain', cwd=REPO).splitlines(),
+        'rust_source_sha256': file_hashes([RUST / 'Cargo.lock', RUST / 'Cargo.toml', *RUST.joinpath('src').rglob('*.rs')], RUST),
+        'native_binary_sha256': digest(args.binary.read_bytes()),
+        'template_sha256': templates,
+        'jvm_jar_sha256': file_hashes(args.jvm_lib.glob('*.jar'), args.jvm_lib),
+        'Kotlin_lib_sha256': file_hashes(args.kotlin_lib.glob('*.jar'), args.kotlin_lib),
+        'android_jar_sha256': digest(oracle.android_jar.read_bytes()),
+        'fixture_sha256': file_hashes([HERE / name for name in ('ScalarProbe.lime', 'Consumer.kt', 'consumer.cpp', 'check')], HERE),
+        'java_version': oracle.run(oracle.java, '-version').strip(),
+        'kotlin_version': oracle.run(*oracle.kotlinc, '-version', '-no-stdlib', '-no-reflect').strip(),
+        'host_cpp_version': oracle.run(args.cxx, '--version').strip(),
+        'ndk_package': (args.ndk / 'source.properties').read_text().strip(),
+        'ndk_clang': {target: oracle.run(oracle.ndk_bin / f'{target}-clang++', '--version').strip()
+                      for target in ARCHITECTURES},
+        'ndk_sysroot': str(oracle.ndk_bin.parent / 'sysroot'),
+        'default': oracle.positive('default', original, DEFAULT_OPTIONS,
+                                   'com.example.sample.binding.ScalarProbe',
+                                   ['sample', 'binding', 'ScalarProbe'], 'combine', 'int32_t'),
+        'custom': oracle.positive('custom', custom, CUSTOM_OPTIONS,
+                                  'org.acme.alternate.binding.AltProbe',
+                                  ['outer', 'api', 'alternate', 'binding', 'AltProbe'], 'mergePair', 'int64_t'),
+        'multiple': oracle.repeated_inputs(original),
+        'same_native_base_package': oracle.same_native_base_package(original),
+        'negative': oracle.negatives(original),
+        'commands': oracle.commands,
+    }
+    if args.evidence:
+        args.evidence.write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=lambda value: Path(value).resolve(), default=RUST / 'target/release/ruscodium')
+    parser.add_argument('--jvm-lib', type=lambda value: Path(value).resolve(), default=JVM_LIB)
+    parser.add_argument('--kotlin-lib', type=lambda value: Path(value).resolve(), required=True)
+    parser.add_argument('--java-home', type=lambda value: Path(value).resolve(), default=os.environ.get('JAVA_HOME'),
+                        required='JAVA_HOME' not in os.environ)
+    parser.add_argument('--android-sdk', type=lambda value: Path(value).resolve(), default=os.environ.get('ANDROID_HOME'),
+                        required='ANDROID_HOME' not in os.environ)
+    parser.add_argument('--ndk', type=lambda value: Path(value).resolve(), default=os.environ.get('ANDROID_NDK_HOME'),
+                        required='ANDROID_NDK_HOME' not in os.environ)
+    parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
+    parser.add_argument('--evidence', type=lambda value: Path(value).resolve())
+    return parser.parse_args()
+
+
+if __name__ == '__main__':
+    try:
+        with TemporaryDirectory(prefix='ruscodium-android-kotlin-') as work:
+            main(parse_args(), Path(work))
+    except (OSError, ValueError) as exc:
+        sys.exit(f'Android/Kotlin oracle: {exc}')

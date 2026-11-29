@@ -1,0 +1,663 @@
+//! Guarded Android/Kotlin scalar backend. The guard is intentionally applied
+//! before the C++ graph adapter: C++-specific filtering is inert in this slice.
+use crate::{Decl, Model, TypeRef};
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Options {
+    pub schema: String,
+    pub version: u64,
+    #[serde(default = "default_package")]
+    pub kotlin_base_package: Vec<String>,
+    #[serde(default)]
+    pub kotlin_internal_package: Vec<String>,
+    #[serde(default)]
+    pub cpp_root_namespace: Vec<String>,
+    #[serde(default)]
+    pub cpp_internal_namespace: Vec<String>,
+    #[serde(default)]
+    pub copyright_header: Option<String>,
+}
+fn default_package() -> Vec<String> {
+    vec!["com".into(), "example".into()]
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            schema: "gluecodium.android-kotlin.options".into(),
+            version: 1,
+            kotlin_base_package: default_package(),
+            kotlin_internal_package: vec![],
+            cpp_root_namespace: vec![],
+            cpp_internal_namespace: vec![],
+            copyright_header: None,
+        }
+    }
+}
+fn identifier(s: &str) -> bool {
+    let mut b = s.bytes();
+    b.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && b.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+fn reserved(s: &str) -> bool {
+    [
+        "abstract",
+        "actual",
+        "annotation",
+        "as",
+        "assert",
+        "auto",
+        "bool",
+        "break",
+        "by",
+        "case",
+        "catch",
+        "char",
+        "class",
+        "companion",
+        "const",
+        "constructor",
+        "continue",
+        "data",
+        "default",
+        "delete",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "explicit",
+        "export",
+        "external",
+        "false",
+        "final",
+        "finally",
+        "float",
+        "for",
+        "friend",
+        "fun",
+        "if",
+        "import",
+        "in",
+        "inline",
+        "int",
+        "interface",
+        "internal",
+        "is",
+        "long",
+        "namespace",
+        "native",
+        "new",
+        "null",
+        "object",
+        "operator",
+        "out",
+        "override",
+        "package",
+        "private",
+        "protected",
+        "public",
+        "return",
+        "sealed",
+        "short",
+        "signed",
+        "static",
+        "struct",
+        "super",
+        "switch",
+        "template",
+        "this",
+        "throw",
+        "true",
+        "try",
+        "typealias",
+        "typeof",
+        "typename",
+        "union",
+        "unsigned",
+        "using",
+        "val",
+        "var",
+        "virtual",
+        "void",
+        "volatile",
+        "when",
+        "while",
+    ]
+    .contains(&s)
+}
+fn name(s: &str, upper: bool) -> Result<String, String> {
+    if !identifier(s) {
+        return Err(format!("unsupported identifier {s:?}"));
+    }
+    let key = if upper { "type" } else { "method" };
+    let mut rules = BTreeMap::new();
+    rules.insert(
+        key.to_owned(),
+        if upper {
+            "UpperCamelCase"
+        } else {
+            "lowerCamelCase"
+        }
+        .to_owned(),
+    );
+    let result = crate::template::native_cpp::cpp_rule_name(&rules, key, s, false)?;
+    if !identifier(&result) || reserved(&result) {
+        return Err(format!(
+            "reserved or unsupported generated identifier {result:?}"
+        ));
+    }
+    Ok(result)
+}
+fn ty(t: &TypeRef, allow_void: bool) -> Result<(), String> {
+    if !t.builtin
+        || t.nullable
+        || !t.args.is_empty()
+        || !t.annotations.is_empty()
+        || !t.docs.is_empty()
+        || !matches!(
+            t.name.as_str(),
+            "Byte"
+                | "UByte"
+                | "Short"
+                | "UShort"
+                | "Int"
+                | "UInt"
+                | "Long"
+                | "ULong"
+                | "Boolean"
+                | "Float"
+                | "Double"
+        ) && !(allow_void && t.name == "Void")
+    {
+        return Err(format!("unsupported Android/Kotlin type {}", t.name));
+    }
+    Ok(())
+}
+fn plain(d: &Decl) -> Result<(), String> {
+    if !d.docs.is_empty() || !d.return_docs.is_empty() || !d.throws_docs.is_empty() {
+        return Err("unsupported API documentation".into());
+    }
+    if !d.annotations.is_empty() || d.descriptor.is_some() {
+        return Err("unsupported annotations or external binding".into());
+    }
+    if d.value.is_some() || d.literal.is_some() {
+        return Err("unsupported default value".into());
+    }
+    Ok(())
+}
+pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
+    if options.schema != "gluecodium.android-kotlin.options" || options.version != 1 {
+        return Err("unsupported Android/Kotlin options schema or version".into());
+    }
+    if options.kotlin_base_package.is_empty() {
+        return Err("Kotlin base package cannot be empty".into());
+    }
+    for component in options
+        .kotlin_base_package
+        .iter()
+        .chain(&options.kotlin_internal_package)
+        .chain(&options.cpp_root_namespace)
+        .chain(&options.cpp_internal_namespace)
+    {
+        if !identifier(component)
+            || !crate::cpp_generation::cpp_identifier(component)
+            || reserved(component)
+            || !identifier(&component.replace('_', ""))
+            || reserved(&component.replace('_', ""))
+        {
+            return Err(format!(
+                "unsupported package or namespace component {component:?}"
+            ));
+        }
+    }
+    if model.files.is_empty() {
+        return Err("no .lime input files found".into());
+    }
+    let mut classes = BTreeSet::new();
+    let mut output_paths = BTreeSet::new();
+    for file in &model.files {
+        if file.auxiliary {
+            return Err("unsupported auxiliary input".into());
+        }
+        if file.contains_quoted_identifiers {
+            return Err(format!(
+                "{}: Android/Kotlin A1: unsupported quoted identifier",
+                file.path
+            ));
+        }
+        for component in file.package.split('.') {
+            if !identifier(component)
+                || !crate::cpp_generation::cpp_identifier(component)
+                || reserved(component)
+                || !identifier(&component.replace('_', ""))
+                || reserved(&component.replace('_', ""))
+            {
+                return Err(format!("{}: unsupported package name", file.path));
+            }
+        }
+        for class in &file.declarations {
+            let mut check = || -> Result<(), String> {
+                plain(class)?;
+                if class.kind != "class" || !class.modifiers.is_empty() || !class.parents.is_empty()
+                {
+                    return Err("only final top-level classes are supported".into());
+                }
+                let class_name = name(&class.name, true)?;
+                if !crate::cpp_generation::cpp_identifier(&class_name) {
+                    return Err(format!("invalid C++ class name: {class_name}"));
+                }
+                if [
+                    "NativeBase",
+                    "AbstractNativeList",
+                    "Duration",
+                    "Any",
+                    "Unit",
+                    "Byte",
+                    "Short",
+                    "Int",
+                    "Long",
+                    "Float",
+                    "Double",
+                    "Boolean",
+                    "String",
+                    "JvmName",
+                    "JvmStatic",
+                    "JvmSynthetic",
+                    "Suppress",
+                ]
+                .contains(&class_name.as_str())
+                {
+                    return Err("reserved generated class name".into());
+                }
+                let normalized_package = file
+                    .package
+                    .split('.')
+                    .map(|s| s.replace('_', ""))
+                    .collect::<Vec<_>>()
+                    .join(".");
+                let key = format!("{normalized_package}.{class_name}");
+                if !classes.insert(key.clone()) {
+                    return Err(format!("class name collision: {key}"));
+                }
+                let jni = format!("{}_{}", normalized_package.replace('.', "_"), class_name);
+                if !output_paths.insert(jni) {
+                    return Err("JNI output name collision".into());
+                }
+                let mut methods = BTreeSet::new();
+                let mut cpp_methods = BTreeSet::new();
+                for method in &class.children {
+                    plain(method)?;
+                    if method.kind != "fun"
+                        || method.modifiers != ["static"]
+                        || method.throws.is_some()
+                    {
+                        return Err("only non-throwing static functions are supported".into());
+                    }
+                    let method_name = name(&method.name, false)?;
+                    if [
+                        "disposeNativeHandle",
+                        "cacheThisInstance",
+                        "equals",
+                        "hashCode",
+                        "toString",
+                        "getClass",
+                        "wait",
+                        "notify",
+                        "notifyAll",
+                        "clone",
+                        "finalize",
+                    ]
+                    .contains(&method_name.as_str())
+                        || !methods.insert(method_name.clone())
+                    {
+                        return Err(format!(
+                            "reserved or overloaded function name: {method_name}"
+                        ));
+                    }
+                    let cpp_method = crate::template::native_cpp::cpp_rule_name(
+                        &BTreeMap::new(),
+                        "method",
+                        &method.name,
+                        false,
+                    )?;
+                    if !crate::cpp_generation::cpp_identifier(&cpp_method)
+                        || !cpp_methods.insert(cpp_method.clone())
+                    {
+                        return Err(format!(
+                            "reserved or colliding C++ function name: {cpp_method}"
+                        ));
+                    }
+                    if let Some(t) = &method.ty {
+                        ty(t, true)?;
+                    }
+                    let mut params = BTreeSet::new();
+                    let mut cpp_params = BTreeSet::new();
+                    for param in &method.params {
+                        plain(param)?;
+                        let param_name = name(&param.name, false)?;
+                        if ["nativeHandle", "tag", "_jenv", "_jinstance", "_result"]
+                            .contains(&param_name.as_str())
+                            || !params.insert(param_name.clone())
+                        {
+                            return Err(format!(
+                                "reserved or duplicate parameter name: {param_name}"
+                            ));
+                        }
+                        let cpp_param = crate::template::native_cpp::cpp_rule_name(
+                            &BTreeMap::new(),
+                            "parameter",
+                            &param.name,
+                            false,
+                        )?;
+                        if !crate::cpp_generation::cpp_identifier(&cpp_param)
+                            || !cpp_params.insert(cpp_param.clone())
+                        {
+                            return Err(format!(
+                                "reserved or colliding C++ parameter name: {cpp_param}"
+                            ));
+                        }
+                        ty(param.ty.as_ref().ok_or("missing parameter type")?, false)?;
+                    }
+                    if params.iter().any(|p| params.contains(&format!("j{p}"))) {
+                        return Err("JNI parameter and local name collision".into());
+                    }
+                }
+                Ok(())
+            };
+            check().map_err(|e| {
+                format!(
+                    "{}:{}:{}: Android/Kotlin A1: {e}",
+                    file.path, class.span.line, class.span.column
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Generate C++, Kotlin and JNI into memory before any filesystem writes.
+pub fn generate(
+    model: &Model,
+    templates: impl AsRef<std::path::Path>,
+    options: &Options,
+) -> Result<Vec<crate::cpp_generation::GeneratedFile>, String> {
+    use crate::{
+        cpp_adapter,
+        cpp_generation::{GeneratedFile, SourceSet},
+        template::{self, native_android::Target, native_cpp::NativeCppConfig, Graph},
+    };
+    use serde_json::{json, Value};
+    use std::path::PathBuf;
+    validate(model, options)?;
+    let cpp_options = cpp_adapter::Options {
+        root_namespace: options.cpp_root_namespace.clone(),
+        internal_namespace: options.cpp_internal_namespace.clone(),
+        copyright_header: options.copyright_header.clone(),
+        ..Default::default()
+    };
+    let job = cpp_adapter::build_job(model, &cpp_options)?;
+    let mut files = crate::cpp_generation::generate(templates.as_ref(), &job)?;
+    let mut graph = Graph::import_with_absences(
+        job.get("snapshot"),
+        job.get("property_overlays"),
+        job.get("absent_properties"),
+    )?;
+    // These derived getters have fixed values after the A1 inheritance and
+    // constructor guard. Keep the adapter's canonical node identities.
+    for node in graph.nodes.values_mut() {
+        if node.class.ends_with(".LimeClass") {
+            node.properties.insert("parentClass".into(), Value::Null);
+            node.properties.insert("parentInterfaces".into(), json!([]));
+            node.properties.insert("constructors".into(), json!([]));
+            node.properties.insert("isNarrow".into(), json!(false));
+        }
+    }
+    let returns: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.class.ends_with(".LimeReturnType"))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in returns {
+        let item = json!({"$ref":id});
+        let reference = graph
+            .property(&item, "typeRef")?
+            .ok_or("missing return type")?;
+        let basic = graph
+            .property(&reference, "type")?
+            .ok_or("missing return target")?;
+        let type_id = graph
+            .property(&basic, "typeId")?
+            .ok_or("missing return type ID")?;
+        let is_void = type_id.get("name").and_then(Value::as_str) == Some("VOID");
+        graph
+            .nodes
+            .get_mut(&id)
+            .ok_or("missing return node")?
+            .properties
+            .insert("isVoid".into(), json!(is_void));
+    }
+    let root = graph.root.as_ref().ok_or("missing model root")?;
+    let elements = graph
+        .property(root, "topElements")?
+        .ok_or("missing top elements")?
+        .as_array()
+        .ok_or("invalid top elements")?
+        .clone();
+    let config = NativeCppConfig {
+        root_namespace: options.cpp_root_namespace.clone(),
+        internal_namespace: options.cpp_internal_namespace.clone(),
+        ..Default::default()
+    };
+    let mut renderer = template::PreparedRenderer::new(
+        templates.as_ref(),
+        graph.clone(),
+        job.get("raw_comments"),
+        config,
+        json!(options.copyright_header),
+        root,
+    )?;
+    let mut full_internal = options.kotlin_base_package.clone();
+    full_internal.extend(options.kotlin_internal_package.clone());
+    let push =
+        |files: &mut Vec<GeneratedFile>, path: String, source_set: SourceSet, contents: String| {
+            files.push(GeneratedFile {
+                path: PathBuf::from(path),
+                source_set,
+                contents,
+            })
+        };
+    renderer.set_android_target(Target::Kotlin, options.kotlin_base_package.clone());
+    let base_path = format!("android-kotlin/{}", full_internal.join("/"));
+    for (template, path) in [
+        ("KotlinNativeBase", "NativeBase.kt"),
+        ("KotlinAbstractNativeList", "AbstractNativeList.kt"),
+        ("KotlinDuration", "time/Duration.kt"),
+    ] {
+        let contents = renderer
+            .render(&format!("kotlin/{template}"), json!(full_internal))
+            .map_err(|e| format!("kotlin/{template}: {e}"))?;
+        push(
+            &mut files,
+            format!("{base_path}/{path}"),
+            SourceSet::COMMON,
+            contents,
+        );
+    }
+    for element in &elements {
+        let path = graph
+            .property(element, "path")?
+            .ok_or("missing class path")?;
+        let tail = graph.property(&path, "tail")?.ok_or("missing class name")?;
+        let raw_name = tail
+            .as_array()
+            .and_then(|v| v.last())
+            .and_then(Value::as_str)
+            .ok_or("invalid class name")?;
+        let class_name = name(raw_name, true)?;
+        let head = graph
+            .property(&path, "head")?
+            .ok_or("missing class package")?;
+        let mut package = options.kotlin_base_package.clone();
+        package.extend(
+            head.as_array()
+                .ok_or("invalid class package")?
+                .iter()
+                .map(|v| v.as_str().unwrap_or("").to_owned()),
+        );
+        package = package.into_iter().map(|v| v.replace('_', "")).collect();
+        let import = format!("{}.NativeBase", full_internal.join("."));
+        let import_package: Vec<_> = full_internal
+            .iter()
+            .take_while(|s| s.chars().next().is_some_and(char::is_lowercase))
+            .cloned()
+            .collect();
+        let imports = if import_package == package {
+            vec![]
+        } else {
+            vec![import]
+        };
+        let data = json!({"model":element,"modelName":raw_name,"contentTemplate":"kotlin/KotlinClass","package":package,"imports":imports,"optimizedLists":{},"optInAnnotationString":null,"internalApiAnnotation":null,"internalApiAnnotationClassPath":null,"noAttributes":false,"override":false,"isInterface":false,"isStructure":false,"isCached":false});
+        let contents = renderer
+            .render("kotlin/KotlinFile", data)
+            .map_err(|e| format!("Kotlin class {class_name}: {e}"))?;
+        push(
+            &mut files,
+            format!("android-kotlin/{}/{class_name}.kt", package.join("/")),
+            SourceSet::MAIN,
+            contents,
+        );
+    }
+    renderer.set_android_target(Target::Jni, options.kotlin_base_package.clone());
+    let utility_data = json!({"internalNamespace":options.cpp_internal_namespace,"internalPackages":full_internal,"durationPackage":format!("{}/time",full_internal.join("/")),"platformName":"kotlin"});
+    let utilities = [
+        "CppProxyBase",
+        "FieldAccessMethods",
+        "JniBase",
+        "JniCallbackErrorChecking",
+        "JniCppConversionUtils",
+        "JniJavaContainers",
+        "BoxingConversionUtils",
+        "JniClassCache",
+        "JniNativeHandle",
+        "JniWrapperCache",
+        "JniExceptionThrower",
+        "JniReference",
+        "JniThrowNewException",
+    ];
+    for utility in utilities {
+        for (suffix, ext) in [("Header", "h"), ("Implementation", "cpp")] {
+            let template = format!("jni/utils/{utility}{suffix}");
+            let contents = renderer
+                .render(&template, utility_data.clone())
+                .map_err(|e| format!("{template}: {e}"))?;
+            push(
+                &mut files,
+                format!("android-kotlin/jni/{utility}.{ext}"),
+                SourceSet::COMMON,
+                contents,
+            );
+        }
+    }
+    for utility in [
+        "JniCallJavaMethod",
+        "ArrayConversionUtils",
+        "JniTemplateMetainfo",
+        "JniTypeId",
+    ] {
+        let template = format!("jni/utils/{utility}Header");
+        let contents = renderer
+            .render(&template, utility_data.clone())
+            .map_err(|e| format!("{template}: {e}"))?;
+        push(
+            &mut files,
+            format!("android-kotlin/jni/{utility}.h"),
+            SourceSet::COMMON,
+            contents,
+        );
+    }
+    let include = |s: String| json!({"fileName":s,"isSystem":false});
+    for element in &elements {
+        let path = graph
+            .property(element, "path")?
+            .ok_or("missing class path")?;
+        let tail = graph.property(&path, "tail")?.ok_or("missing class name")?;
+        let raw_name = tail
+            .as_array()
+            .and_then(|v| v.last())
+            .and_then(Value::as_str)
+            .ok_or("invalid class name")?;
+        let class_name = name(raw_name, true)?;
+        let head = graph
+            .property(&path, "head")?
+            .ok_or("missing class package")?;
+        let head: Vec<String> = head
+            .as_array()
+            .ok_or("invalid class package")?
+            .iter()
+            .map(|v| v.as_str().unwrap_or("").to_owned())
+            .collect();
+        let mut jni_parts = options.kotlin_base_package.clone();
+        jni_parts.extend(head.clone());
+        let jni_name = format!(
+            "{}_{}",
+            jni_parts
+                .iter()
+                .map(|v| v.replace('_', ""))
+                .collect::<Vec<_>>()
+                .join("_"),
+            class_name
+        );
+        let conversion = format!("{jni_name}__Conversion");
+        let mut cpp_path = options.cpp_root_namespace.clone();
+        cpp_path.extend(head);
+        cpp_path.push(class_name.clone());
+        let cpp_header = format!("{}.h", cpp_path.join("/"));
+        let mut data = json!({"container":element,"internalNamespace":options.cpp_internal_namespace,"platformName":"kotlin"});
+        let contents = renderer
+            .render("jni/Header", data.clone())
+            .map_err(|e| format!("JNI header {class_name}: {e}"))?;
+        push(
+            &mut files,
+            format!("android-kotlin/jni/{jni_name}.h"),
+            SourceSet::MAIN,
+            contents,
+        );
+        data["includes"] = json!([
+            include(format!("{jni_name}.h")),
+            include(format!("{conversion}.h"))
+        ]);
+        let contents = renderer
+            .render("jni/Implementation", data)
+            .map_err(|e| format!("JNI implementation {class_name}: {e}"))?;
+        push(
+            &mut files,
+            format!("android-kotlin/jni/{jni_name}.cpp"),
+            SourceSet::MAIN,
+            contents,
+        );
+        let mut data = json!({"model":element,"includes":[include(cpp_header)],"basePackages":options.kotlin_base_package,"internalPackages":full_internal,"internalNamespace":options.cpp_internal_namespace,"descendantInterfaces":{},"platformName":"kotlin"});
+        let contents = renderer
+            .render("jni/InstanceConversionHeader", data.clone())
+            .map_err(|e| format!("JNI conversion header {class_name}: {e}"))?;
+        push(
+            &mut files,
+            format!("android-kotlin/jni/{conversion}.h"),
+            SourceSet::MAIN,
+            contents,
+        );
+        data["includes"] = Value::Array(vec![include(format!("{conversion}.h"))]);
+        let contents = renderer
+            .render("jni/InstanceConversionImplementation", data)
+            .map_err(|e| format!("JNI conversion implementation {class_name}: {e}"))?;
+        push(
+            &mut files,
+            format!("android-kotlin/jni/{conversion}.cpp"),
+            SourceSet::MAIN,
+            contents,
+        );
+    }
+    Ok(files)
+}
