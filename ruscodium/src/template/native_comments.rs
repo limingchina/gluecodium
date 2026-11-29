@@ -233,6 +233,75 @@ fn commonmark_view(text: &str) -> std::borrow::Cow<'_, str> {
             remaining = &remaining[end + 1..];
         }
     }
+    // A reference immediately following another reference in a block quote is
+    // parsed by Flexmark as paragraph content. A blank quoted line starts a
+    // fresh reference block; list-item references retain their own rules.
+    let mut quote_ranges = Vec::new();
+    let mut item_ranges = Vec::new();
+    for (event, range) in Parser::new(&view).into_offset_iter() {
+        match event {
+            Event::Start(Tag::BlockQuote(_)) => quote_ranges.push(range),
+            Event::Start(Tag::Item) => item_ranges.push(range),
+            _ => {}
+        }
+    }
+    let mut quoted_continuations = Vec::new();
+    for (_, definition) in parser.reference_definitions().iter() {
+        let range = &definition.span;
+        let line_start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+        let Some((quotes, item_indent)) = container(&text[line_start..range.start]) else {
+            continue;
+        };
+        if quotes == 0
+            || item_indent != 0
+            || !quote_ranges
+                .iter()
+                .any(|quote| quote.start <= range.start && range.end <= quote.end)
+            || item_ranges
+                .iter()
+                .any(|item| item.start <= range.start && range.end <= item.end)
+        {
+            continue;
+        }
+        let Some(first_delimiter) = text[range.clone()].find("]:") else {
+            continue;
+        };
+        if delimiters.contains(&(range.start + first_delimiter + 1)) {
+            continue;
+        }
+        let Some(newline) = text[range.end..].find('\n') else {
+            continue;
+        };
+        if !text[range.end..range.end + newline].trim().is_empty() {
+            continue;
+        }
+        let mut at = range.end + newline + 1;
+        while at < text.len() {
+            let end = text[at..].find('\n').map_or(text.len(), |n| at + n);
+            let line = &text[at..end];
+            let Some(body) = content(line, quotes, 0) else {
+                break;
+            };
+            let Some(after_open) = body.strip_prefix('[') else {
+                break;
+            };
+            let Some((label, _)) = after_open.split_once("]:") else {
+                break;
+            };
+            if label.is_empty() || parser.reference_definitions().get(label).is_none() {
+                break;
+            }
+            let Some(offset) = line.find(body) else {
+                break;
+            };
+            quoted_continuations.push(at + offset + 1 + label.len() + 1);
+            if end == text.len() {
+                break;
+            }
+            at = end + 1;
+        }
+    }
+    delimiters.extend(quoted_continuations);
     if !delimiters.is_empty() {
         let masked = view.to_mut();
         for position in delimiters {
@@ -624,11 +693,14 @@ fn normalize_quote_pending_blocks(text: &str, original_references: &BTreeSet<Str
     }
     let mut edits = Vec::new();
     let parser = Parser::new(&view);
-    for (label, definition) in parser.reference_definitions().iter() {
-        if !original_references.contains(label) {
-            continue;
-        }
-        let range = &definition.span;
+    let mut definitions: Vec<_> = parser
+        .reference_definitions()
+        .iter()
+        .filter(|(label, _)| original_references.contains(*label))
+        .map(|(_, definition)| definition.span.clone())
+        .collect();
+    definitions.sort_by_key(|range| range.start);
+    for (index, range) in definitions.iter().enumerate() {
         if !quotes
             .iter()
             .any(|quote| quote.start <= range.start && range.end <= quote.end)
@@ -643,6 +715,23 @@ fn normalize_quote_pending_blocks(text: &str, original_references: &BTreeSet<Str
         let end = text[range.end..]
             .find('\n')
             .map_or(text.len(), |n| range.end + n + 1);
+        if let Some(next) = definitions.get(index + 1) {
+            let same_quote = quotes
+                .iter()
+                .any(|quote| quote.start <= range.start && next.end <= quote.end);
+            let next_line = text[..next.start].rfind('\n').map_or(0, |n| n + 1);
+            if same_quote
+                && end <= next_line
+                && text[end..next_line]
+                    .chars()
+                    .all(|c| matches!(c, '>' | ' ' | '\t' | '\r' | '\n'))
+            {
+                if end < next_line {
+                    edits.push((end..next_line, String::new()));
+                }
+                continue;
+            }
+        }
         if end == text.len() {
             edits.push((end..end, format!("\n{prefix}")));
         } else {
@@ -2199,7 +2288,7 @@ fn normalize_misc(text: &str) -> String {
                         } else {
                             ""
                         };
-                        let width = lines[lines.len() - 2].trim().chars().count().max(3);
+                        let width = lines[lines.len() - 2].trim().encode_utf16().count().max(3);
                         edits.push((
                             at..at + underline.len(),
                             format!(
@@ -2233,7 +2322,7 @@ fn normalize_misc(text: &str) -> String {
                                 },
                                 (marker.as_bytes()[0] as char)
                                     .to_string()
-                                    .repeat(first.trim().chars().count().max(3)),
+                                    .repeat(first.trim().encode_utf16().count().max(3)),
                             ),
                         ));
                     }
@@ -2727,6 +2816,8 @@ mod tests {
             format("Foo *bar\nbaz*\t\n====").unwrap(),
             "Foo *bar\nbaz*\n===="
         );
+        assert_eq!(format("😀😀\n===").unwrap(), "😀😀\n====");
+        assert_eq!(format("𝒜𝓑\n---").unwrap(), "𝒜𝓑\n----");
     }
 
     #[test]
@@ -2769,6 +2860,29 @@ mod tests {
             "> <div>\n> foo\n>\nbar"
         );
         assert_eq!(format("> <div>\n> foo").unwrap(), "> <div>\n> foo");
+    }
+
+    #[test]
+    fn quoted_reference_continuations_are_links_until_a_blank_line() {
+        let names = BTreeMap::new();
+        let text = "> [a]: /a\n> [b]: /b";
+        let (rendered, warnings) =
+            format_with_diagnostics(text, "review.Api", &names, false).unwrap();
+        assert_eq!(rendered, "> [a]: /a\n>\n> [b]: /b");
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].message,
+            "Failed to resolve documentation reference [b]"
+        );
+        assert!(format_with_diagnostics(text, "review.Api", &names, true).is_err());
+        let separated = "> [a]: /a\n>\n> [b]: /b";
+        let (rendered, warnings) =
+            format_with_diagnostics(separated, "review.Api", &names, true).unwrap();
+        assert_eq!(rendered, "> [a]: /a\n> [b]: /b\n>");
+        assert!(warnings.is_empty());
+        assert!(
+            format_with_diagnostics("- [a]: /a\n  [b]: /b", "review.Api", &names, true).is_ok()
+        );
     }
 
     #[test]
