@@ -44,6 +44,12 @@ SCHEMA = {
 }
 MEMBERS = 'classes constants enumerations exceptions functions interfaces lambdas properties structs typeAliases fields fieldConstructors enumerators parameters'.split()
 REFS = {'LimeBasicTypeRef', 'LimeLazyTypeRef', 'LimeAmbiguousTypeRef', 'LimeDirectTypeRef'}
+# The expanded adapter retains raw lookup facts even for resolved references.
+# The legacy JVM exporter records only their resolved edges in these fixtures.
+LOOKUP_FIELDS = {
+    'LimeAmbiguousTypeRef': {'relativePath', 'parentPaths', 'imports'},
+    'LimeLazyFieldRef': {'structTypeRef', 'fieldName'},
+}
 OVERLAYS = {
     'LimeBasicType': {'name', 'fullName', 'actualType'},
     'LimeClass': {'name', 'fullName', 'actualType'},
@@ -90,13 +96,32 @@ class Projection:
         self.comments = job.get('raw_comments', {})
         for node in self.nodes.values():
             kind = self.kind(node)
-            if kind not in SCHEMA or set(node['properties']) != set(SCHEMA[kind]):
+            fields = set(node['properties'])
+            expected = set(SCHEMA.get(kind, ()))
+            lookup = LOOKUP_FIELDS.get(kind, set())
+            if kind not in SCHEMA or fields not in (expected, expected | lookup):
                 raise ValueError(f'unhandled node/fields: {kind}: {sorted(node["properties"])}')
+            if fields != expected:
+                self.check_lookup_fields(kind, node['properties'])
         for ident, values in self.overlays.items():
             kind = self.kind(self.nodes[ident])
             if set(values) - OVERLAYS.get(kind, set()):
                 raise ValueError(f'unhandled getter properties: {kind}: {sorted(values)}')
         self.reference_map = self.props(job['snapshot']['root'])['referenceMap']
+
+    def check_lookup_fields(self, kind, properties):
+        if kind == 'LimeAmbiguousTypeRef':
+            path = properties['relativePath']
+            if not isinstance(path, list) or not path or not all(isinstance(x, str) and x for x in path):
+                raise ValueError('invalid relative type path')
+            for key in ('parentPaths', 'imports'):
+                paths = properties[key]
+                if not isinstance(paths, list) or any(self.kind(self.node(x)) != 'LimePath' for x in paths):
+                    raise ValueError(f'invalid type lookup paths: {key}')
+        else:
+            name = properties['fieldName']
+            if not isinstance(name, str) or not name or self.kind(self.node(properties['structTypeRef'])) not in REFS:
+                raise ValueError('invalid field constructor lookup')
 
     @staticmethod
     def kind(node):
@@ -275,10 +300,16 @@ class Projection:
         if kind == 'LimeConstant':
             result['value'] = self.value(p['value'])
         if 'fieldRefs' in p:
-            result['fieldRefs'] = [{'attributes': self.attrs(self.props(x)['attributes']),
-                                    'element': self.declared(self.props(x)['element'])}
-                                   for x in p['fieldRefs']]
             result['structRef'] = self.typeref(p['structRef'])
+            fields = []
+            for field in p['fieldRefs']:
+                fp = self.props(field)
+                element = self.declared(fp['element'])
+                if 'fieldName' in fp and (fp['fieldName'] != element['path']['tail'][-1]
+                                          or self.typeref(fp['structTypeRef']) != result['structRef']):
+                    raise ValueError('field constructor lookup differs from resolved field')
+                fields.append({'attributes': self.attrs(fp['attributes']), 'element': element})
+            result['fieldRefs'] = fields
         return result
 
     def project(self):

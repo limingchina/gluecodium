@@ -74,6 +74,17 @@ class ProjectionTests(unittest.TestCase):
         constructor['fieldRefs'] = []
         self.assertNotEqual(self.expected, Projection(self.job).project())
 
+    def test_constructor_raw_lookup_must_agree_with_resolved_field(self):
+        constructor = self.nodes[self.root['referenceMap']['oracle.basic.Data.:0']['$ref']]['properties']
+        ref = self.nodes[constructor['fieldRefs'][0]['$ref']]['properties']
+        field = self.nodes[ref['element']['$ref']]['properties']
+        path = self.nodes[field['path']['$ref']]['properties']
+        ref.update(fieldName=path['tail'][-1], structTypeRef=constructor['structRef'])
+        self.assertEqual(self.expected, Projection(self.job).project())
+        ref['fieldName'] = 'unrelated'
+        with self.assertRaisesRegex(ValueError, 'lookup differs from resolved field'):
+            Projection(self.job).project()
+
     def test_unknown_relevant_property_fails_closed(self):
         self.nodes[self.root['topElements'][0]['$ref']]['properties']['surprise'] = True
         with self.assertRaisesRegex(ValueError, 'unhandled node/fields'):
