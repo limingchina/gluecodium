@@ -228,11 +228,11 @@ fn filter_declarations(decls: &mut Vec<Decl>, tags: &[String], cpp: bool) -> Res
     fn matches(value: Option<&Value>, tags: &[String]) -> Option<bool> {
         match value {
             Some(Value::Bool(true)) => Some(true),
-            Some(Value::String(s)) => Some(tags.iter().any(|t| t.eq_ignore_ascii_case(s))),
+            Some(Value::String(s)) => Some(tags.iter().any(|t| cpp_generation::same_tag(t, s))),
             Some(Value::Array(a)) => Some(
                 a.iter()
                     .filter_map(Value::as_str)
-                    .any(|s| tags.iter().any(|t| t.eq_ignore_ascii_case(s))),
+                    .any(|s| tags.iter().any(|t| cpp_generation::same_tag(t, s))),
             ),
             _ => None,
         }

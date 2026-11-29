@@ -2,6 +2,14 @@
 mod collect;
 mod filter;
 
+pub(crate) fn same_tag(left: &str, right: &str) -> bool {
+    if left.is_ascii() && right.is_ascii() {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left.to_lowercase() == right.to_lowercase()
+    }
+}
+
 use crate::template::{self, native_cpp::NativeCppConfig, Graph};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

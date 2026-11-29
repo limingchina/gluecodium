@@ -41,10 +41,14 @@ def main():
     probes.update({
         'duplicate-container-nested': 'DuplicateContainerNested.lime',
         'doc-heading-reference': 'DocHeadingReference.lime',
+        'unicode-tags': 'UnicodeTags.lime',
     })
     for name, filename in probes.items():
         path = rel(ROOT / 'ruscodium/tools/cpp-completion/fixtures' / filename)
-        properties(args.output / f'{name}.properties', [path], [], ['-input', path, '-intnamespace', 'detail'])
+        options = ['-input', path, '-intnamespace', 'detail']
+        if name == 'unicode-tags':
+            options += ['-tag', 'café']
+        properties(args.output / f'{name}.properties', [path], [], options)
     paths = [ROOT / p for p in lime + cpp] + tests + test_headers + [ROOT / 'ruscodium/tools/cpp-completion/fixtures' / f for f in probes.values()] + [BASE / 'CMakeLists.txt', BASE / 'cpp/CMakeLists.txt',
         ROOT / 'functional-tests/config/COPYRIGHT', ROOT / 'functional-tests/config/placeholders.properties',
         ROOT / names[0], ROOT / 'functional-tests/namerules/input/namerules/cpp.properties', ROOT / 'functional-tests/namerules/cpp/NameRulesImpl.cpp']

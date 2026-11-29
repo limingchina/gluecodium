@@ -1,5 +1,5 @@
 //! Filter model declarations using Gluecodium's platform and tag predicates.
-use super::{array, class, field, ref_id};
+use super::{array, class, field, ref_id, same_tag};
 use crate::template::Graph;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,12 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 fn matches_tags(value: Option<&Value>, tags: &BTreeSet<&str>) -> Option<bool> {
     match value? {
         Value::Bool(true) => Some(true),
-        Value::String(tag) => Some(tags.iter().any(|v| v.eq_ignore_ascii_case(tag))),
+        Value::String(tag) => Some(tags.iter().any(|v| same_tag(v, tag))),
         Value::Array(items) => Some(
             items
                 .iter()
                 .filter_map(Value::as_str)
-                .any(|tag| tags.iter().any(|v| v.eq_ignore_ascii_case(tag))),
+                .any(|tag| tags.iter().any(|v| same_tag(v, tag))),
         ),
         _ => None,
     }
