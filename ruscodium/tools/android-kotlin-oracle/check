@@ -237,6 +237,7 @@ class Oracle:
             'C++ keyword parameter': ('class Rejected { static fun test(nullptr: Int): Int }', 'identif|name|keyword|reserved'),
             'Kotlin scalar shadowing': ('class int { static fun test(v: Int): Int }', 'reserved|name|shadow'),
             'Kotlin inherited method': ('class Rejected { static fun toString(): Int }', 'method|name|reserved'),
+            'quoted class name': ('class `Rejected` { static fun test(): Int }', 'quoted|identifier'),
             'JNI parameter collision': ('class Rejected { static fun test(x: Int, jx: Int): Int }', 'parameter|colli'),
             'Void parameter': ('class Rejected { static fun test(v: Void) }', 'void|type|scalar'),
         }
@@ -248,6 +249,18 @@ class Oracle:
             compare(f'{name} MAIN unchanged', expected, manifest(main))
             compare(f'{name} COMMON unchanged', expected, manifest(common))
         option_file = folder / 'options.json'
+        option_file.write_text(json.dumps({**DEFAULT_OPTIONS, 'kotlin_internal_package': ['sample', 'rejected']}),
+                               encoding='utf-8')
+        for package, class_name in [('sample.rejected', 'jvm_field'), ('sample.rejected', 'mutable_list'),
+                                    ('sample.rejected.time', 'comparable')]:
+            source.write_text(f'package {package}\nclass {class_name} {{ static fun test(): Int }}\n',
+                              encoding='utf-8')
+            outcome = self.native([accepted, source], main, common, option_file, failure='shadows a Kotlin runtime type')
+            name = f'runtime type shadowing {class_name}'
+            outcomes[name] = {'input_sha256': digest(source.read_bytes()),
+                              'options_sha256': digest(option_file.read_bytes()), 'diagnostic': outcome.strip()}
+            compare(f'{name} MAIN unchanged', expected, manifest(main))
+            compare(f'{name} COMMON unchanged', expected, manifest(common))
         for name, payload, error in [
             ('invalid options', '{', 'json|option'),
             ('unknown option', json.dumps({**DEFAULT_OPTIONS, 'unknown': True}), 'unknown|option'),

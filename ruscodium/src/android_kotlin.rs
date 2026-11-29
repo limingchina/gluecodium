@@ -215,6 +215,20 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
     if model.files.is_empty() {
         return Err("no .lime input files found".into());
     }
+    let base_package = options
+        .kotlin_base_package
+        .iter()
+        .map(|component| component.replace('_', ""))
+        .collect::<Vec<_>>()
+        .join(".");
+    let runtime_package = options
+        .kotlin_base_package
+        .iter()
+        .chain(&options.kotlin_internal_package)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(".");
+    let duration_package = format!("{runtime_package}.time");
     let mut classes = BTreeSet::new();
     let mut output_paths = BTreeSet::new();
     for file in &model.files {
@@ -237,6 +251,13 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 return Err(format!("{}: unsupported package name", file.path));
             }
         }
+        let normalized_package = file
+            .package
+            .split('.')
+            .map(|component| component.replace('_', ""))
+            .collect::<Vec<_>>()
+            .join(".");
+        let api_package = format!("{base_package}.{normalized_package}");
         for class in &file.declarations {
             let mut check = || -> Result<(), String> {
                 plain(class)?;
@@ -271,12 +292,30 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 {
                     return Err("reserved generated class name".into());
                 }
-                let normalized_package = file
-                    .package
-                    .split('.')
-                    .map(|s| s.replace('_', ""))
-                    .collect::<Vec<_>>()
-                    .join(".");
+                // A same-package class takes precedence over the implicit
+                // Kotlin imports used in the unchanged common helpers.
+                if (api_package == runtime_package
+                    && [
+                        "ArrayList",
+                        "Collection",
+                        "JvmField",
+                        "MutableIterator",
+                        "MutableList",
+                        "MutableListIterator",
+                        "MutableSet",
+                        "NoSuchElementException",
+                        "Throwable",
+                        "UnsupportedOperationException",
+                    ]
+                    .contains(&class_name.as_str()))
+                    || (api_package == duration_package
+                        && ["ArithmeticException", "Comparable", "Throws"]
+                            .contains(&class_name.as_str()))
+                {
+                    return Err(format!(
+                        "class name {class_name} shadows a Kotlin runtime type"
+                    ));
+                }
                 let key = format!("{normalized_package}.{class_name}");
                 if !classes.insert(key.clone()) {
                     return Err(format!("class name collision: {key}"));
