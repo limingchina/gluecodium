@@ -148,18 +148,20 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A2c static scalar properties and constants
 
-- [ ] Generate static scalar property accessors and scalar literal constants
+- [x] Generate static scalar property accessors and scalar literal constants
   through the canonical model and original templates.
-- [ ] Validate names and types before writing, including emitted accessor
+- [x] Validate names and types before writing, including emitted accessor
   collisions and unsupported property forms.
-- [ ] Compare whole JVM and Rust output trees. Execute the generated API under
+- [x] Compare whole JVM and Rust output trees. Execute the generated API under
   host JNI and Robolectric, and link both Android target architectures.
+- [x] Run the original 37 scalar tests with both generators under offline
+  Robolectric and complete independent Sol 6.1 xhigh review.
 
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with Kotlin/custom/platform names, escaped and duplicate
-  names, Markdown and platform documentation, static properties and constants.
-  Run the upstream scalar tests under Robolectric as well as the host harness.
+  names, Markdown and platform documentation, structured property descriptions,
+  and broader property and constant forms.
 - [ ] A3: String/blob, nullable/boxed values, aliases, enums, structs/defaults/
   field constructors, collections, Date/Duration/Locale and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
@@ -245,3 +247,20 @@ Keep later-stage items open until their broader acceptance gates pass.
   All 318 templates and 41 render fixtures matched. Both C++ generation routes
   matched 1,878 smoke and 1,160 functional files. The C++ matrix retained
   both expected strict-validation failures.
+- A2c release checks on clean `ffde5d57e` matched all 701 files across 11
+  live JVM comparisons. Fifty-four rejections preserved both output trees.
+  The reference compiler probes reproduced the invalid Kotlin `Long` literal
+  extremes and the short JNI accessor collision. The new static member
+  consumer exercised property reads and writes, widened unsigned values,
+  read-only getters and primitive constants. It ran under host JNI and offline
+  Robolectric for both generators. Both Rust-generated Android API 24 libraries
+  linked with the expected exports.
+  [A2c release evidence](tools/android-kotlin-oracle/results/a2c-evidence.json)
+- The 37 original scalar tests and their original application ran through
+  offline Robolectric for both generators using a temporary build config.
+  Independent review found C++ macro names that caused generated declarations
+  to fail compilation. RusCodium rejects those names before writing output.
+  Formatting, all-target Clippy, 171 Rust tests and 53 Python tests passed.
+  All 318 templates and 41 render fixtures matched. Both C++ generation routes
+  matched 1,878 smoke files and 1,160 functional files, with the two expected
+  strict validation failures preserved.

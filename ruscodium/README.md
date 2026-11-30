@@ -97,10 +97,12 @@ directives.
 
 Static scalar properties generate explicit Kotlin accessor functions. For
 example, `static property count: UInt` generates `getCount(): Long` and
-`setCount(value: Long)`. Use `{ get }` for a read-only property. Primitive
-class constants generate `@JvmField` values with upstream names and scalar
-mappings. Use Boolean or decimal numeric literals, or floating-point
-`NaN` and infinities. Kotlin's emitted `Long` literal range excludes the
+`setCount(value: Long)`. Use `{ get }` for a read-only property. The generator
+accepts public, uncached properties and plain prose on properties and their
+accessors. Primitive class constants generate `@JvmField` values with upstream
+names and scalar mappings. Use Boolean or decimal numeric literals, or
+floating-point `NaN` and infinities. Finite floats and doubles require a decimal
+point or exponent. Kotlin's emitted `Long` literal range excludes the
 signed minimum and unsigned values above `Long.MAX_VALUE`. Static property
 calls retain the full 64-bit representation.
 

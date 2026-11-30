@@ -80,5 +80,6 @@ generator for a `UByte`/`Short` overload pair. RusCodium rejects the pair
 during generation, before writing any output. The optional JSON evidence
 records tool versions, output hashes, source identities and commands.
 The checked-in evidence covers the [initial scalar release](results/a1-evidence.json),
-[static overloads](results/a2a-evidence.json) and
-[scalar documentation and functional tests](results/a2b-evidence.json).
+[static overloads](results/a2a-evidence.json),
+[scalar documentation and functional tests](results/a2b-evidence.json), and
+[static members and offline Robolectric](results/a2c-evidence.json).
