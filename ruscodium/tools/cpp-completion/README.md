@@ -17,7 +17,10 @@ files before attempting export. Both runners pin their native executables and
 record before/after source, template, tool and JVM jar hashes and git identity.
 A run exits nonzero if an acceptance case fails or source identity changes.
 
-With Java 17 and the Rust toolchain active, run from a clean checkout:
+The aggregate build gate uses M16’s frozen template and strict diagnostic
+inventories. To reproduce it, activate Java 17 and the Rust toolchain and use a
+clean checkout of the tested source revision in the
+[M16 evidence](results/m16-evidence.json).
 
 ```sh
 ruscodium/tools/cpp-completion/check \
