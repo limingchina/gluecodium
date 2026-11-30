@@ -157,6 +157,15 @@ Keep later-stage items open until their broader acceptance gates pass.
 - [x] Run the original 37 scalar tests with both generators under offline
   Robolectric and complete independent Sol 6.1 xhigh review.
 
+## A2d explicit Kotlin names
+
+- [ ] Apply name-only Kotlin annotations to supported declarations and
+  accessors through the canonical model and original templates.
+- [ ] Validate emitted names, overload signatures, JNI symbols and file paths
+  before writing. Verify that C++ names retain their LIME derivation.
+- [ ] Compare complete output trees with the live JVM, execute the renamed API
+  through host JNI and offline Robolectric, and link both Android ABIs.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with Kotlin/custom/platform names, escaped and duplicate

@@ -279,6 +279,22 @@ both Android architectures. Exercise the generated API under the cached
 Robolectric runtime. Include mixed-input failures for unsupported declarations
 and emitted name collisions.
 
+### A2d: explicit Kotlin names
+
+Accept the upstream name-only `@Kotlin("name")` and
+`@Kotlin(Name = "name")` forms on supported classes, static methods,
+parameters, property accessors and class constants. Start with ordinary
+ASCII Kotlin identifiers and preserve their exact spelling in the emitted
+API. Derive Kotlin and JNI names from the canonical model. Continue deriving
+C++ names from the LIME declarations.
+
+Validate the emitted Kotlin names, widened overload signatures, accessor
+symbols and file paths before writing. Compare full generated trees against
+Gluecodium, including file paths after class renames and JNI underscore
+escaping. Exercise the renamed API through host JNI and offline Robolectric
+and link both Android ABIs. Keep escaped identifiers, name-rule files and
+Kotlin attributes beyond naming as later work.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at
