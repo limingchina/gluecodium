@@ -141,7 +141,8 @@ impl Resolver {
         if v.is_null() {
             return Ok(None);
         }
-        if selector == "visibility" && matches!(self.target, Target::Kotlin) {
+        if matches!(selector, "visibility" | "synthetic") && matches!(self.target, Target::Kotlin) {
+            // The static slice admits public top-level classes and public functions.
             return Ok(Some(String::new()));
         }
         if mode != "name" {
@@ -166,6 +167,7 @@ impl Resolver {
                 .is_empty()),
             "hasAnyComment"
             | "isInternal"
+            | "hasFactoryOnlyCompanion"
             | "hasStaticProperties"
             | "isExceptionSameForCtorAndHookFun"
             | "returnsOpaqueHandle"
@@ -186,6 +188,7 @@ impl Resolver {
             | "hasStaticFunctions"
             | "hasAnyComment"
             | "isInternal"
+            | "hasFactoryOnlyCompanion"
             | "hasStaticProperties"
             | "isExceptionSameForCtorAndHookFun"
             | "returnsOpaqueHandle"
