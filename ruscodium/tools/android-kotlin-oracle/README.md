@@ -21,6 +21,10 @@ The static member case compares mutable and read-only properties plus scalar
 constants and exercises the emitted JNI accessors and Kotlin fields. It includes
 separate property-only and constant-only classes, custom options, and input
 changes to an accessor and two constants.
+The Kotlin naming fixture applies both name-only annotation forms across the
+supported declarations. It runs the renamed API and checks class filenames,
+JNI underscore escaping and overload suffixes, renamed parameter documentation,
+and C++ output stability when Kotlin names change.
 
 Run from the repository root on Linux x86-64 with Rust, Python 3, Java 17, a
 host C++17 compiler, Android SDK API 31 and Android NDK 24.0.8215888. Build the

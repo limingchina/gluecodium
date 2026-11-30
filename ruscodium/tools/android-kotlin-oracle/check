@@ -419,9 +419,55 @@ object BuildConfig {
         exports = {prefix + name for name in ('getCount', 'setCount', 'isIsReady', 'setIsReady', 'getFixedOffset',
                                               'getThreshold', 'setThreshold', 'getBits', 'setBits', 'isSame')}
         exports.add('Java_com_example_sample_members_PropertyOnly_getTemperature')
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'StaticMembersConsumer.kt',
+                                       HERE / 'static_members.cpp', exports)
+        print(f'static members: {sum(map(len, files.values()))} files match, property and constant checks pass '
+              'on the host, and both Android links pass', flush=True)
+        return {'outputs': files, 'mutated_inputs': manifest_inputs(mutated), 'mutated_outputs': mutated_files,
+                'custom_inputs': manifest_inputs(custom), 'custom_outputs': custom_files, **runtime}
+
+    def explicit_names(self):
+        folder = self.work / 'explicit-kotlin-names'
+        folder.mkdir()
+        source = HERE / 'NamingProbe.lime'
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        mutated = folder / 'mutation'
+        mutated.mkdir()
+        changed = mutated / source.name
+        changed.write_text(source.read_text(encoding='utf-8')
+                           .replace('Renamed_Api', 'Changed_Api')
+                           .replace('compute_value', 'calculate_value')
+                           .replace('public_arg', 'dividend')
+                           .replace('RenamedValue', 'ChangedValue')
+                           .replace('read_flag', 'fetch_flag'), encoding='utf-8')
+        mutated_files, _, _ = self.compare_generation(mutated, [changed], DEFAULT_OPTIONS)
+        for source_set in ('MAIN', 'COMMON'):
+            expected_cpp = {p: h for p, h in files[source_set].items() if p.startswith('cpp/')}
+            mutated_cpp = {p: h for p, h in mutated_files[source_set].items() if p.startswith('cpp/')}
+            compare(f'name mutation C++ {source_set}', expected_cpp, mutated_cpp)
+        kotlin_prefix = 'android-kotlin/com/example/sample/renames/'
+        if (kotlin_prefix + 'Renamed_Api.kt' not in files['MAIN']
+                or kotlin_prefix + 'Renamed_Api.kt' in mutated_files['MAIN']
+                or kotlin_prefix + 'Changed_Api.kt' not in mutated_files['MAIN']):
+            raise ValueError('Kotlin file paths did not follow the class name mutation')
+        custom = folder / 'custom'
+        custom.mkdir()
+        custom_files, _, _ = self.compare_generation(custom, [source], CUSTOM_OPTIONS)
+        prefix = 'Java_com_example_sample_renames_Renamed_1Api_'
+        exports = {prefix + name for name in ('compute_1value__I', 'compute_1value__D', 'pick_1unsigned',
+                                              'pick_1signed', 'read_1flag', 'write_1flag', 'getCount',
+                                              'setCount', 'disposeNativeHandle')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'NamingConsumer.kt',
+                                       HERE / 'naming_consumer.cpp', exports)
+        print(f'explicit Kotlin names: {sum(map(len, files.values()))} files match, renamed calls pass '
+              'through host JNI, and both Android links pass', flush=True)
+        return {'outputs': files, 'mutated_inputs': manifest_inputs(mutated), 'mutated_outputs': mutated_files,
+                'custom_inputs': manifest_inputs(custom), 'custom_outputs': custom_files, **runtime}
+
+    def binding_runtime(self, folder, jvm, native, consumer, handwritten_source, exports):
         robolectric_sources = []
         if self.robolectric_jars:
-            runner = folder / 'StaticMembersRobolectricTest.kt'
+            runner = folder / 'BindingRobolectricTest.kt'
             runner.write_text('''import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -429,9 +475,9 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
-class StaticMembersRobolectricTest {
-    @Test fun staticMembersThroughJni() {
-        verifyStaticMembers(System.getProperty("oracle.host.library"))
+class BindingRobolectricTest {
+    @Test fun bindingsThroughJni() {
+        verifyBindings(System.getProperty("oracle.host.library"))
     }
 }
 ''', encoding='utf-8')
@@ -443,26 +489,22 @@ class StaticMembersRobolectricTest {
             classes = output / 'classes'
             kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
             implementation = sorted(p for directory in (main, common) for p in directory.rglob('*.cpp'))
-            self.compile_kotlin(classes, [*kotlin, HERE / 'StaticMembersConsumer.kt', *robolectric_sources],
+            self.compile_kotlin(classes, [*kotlin, consumer, *robolectric_sources],
                                 self.robolectric_jars)
-            library, android = self.build_native(output, main, common, [*implementation, HERE / 'static_members.cpp'],
+            library, android = self.build_native(output, main, common, [*implementation, handwritten_source],
                                                  exports if label == 'native' else ())
             outcome = self.run(self.java, '-Xcheck:jni', '-cp', f'{classes}:{self.stdlib}',
-                               'StaticMembersConsumerKt', library).strip()
-            if outcome != 'Static member JNI checks passed':
-                raise ValueError(f'unexpected static member result: {outcome!r}')
+                               f'{consumer.stem}Kt', library).strip()
+            if outcome != 'Kotlin/JNI binding checks passed':
+                raise ValueError(f'unexpected binding result for {folder.name}: {outcome!r}')
             result = {'host_jni': outcome, 'android': android}
             if self.robolectric_jars:
                 result['robolectric'] = self.run_robolectric(
-                    classes, f'-Doracle.host.library={library}', ['StaticMembersRobolectricTest'], 1)
+                    classes, f'-Doracle.host.library={library}', ['BindingRobolectricTest'], 1)
             results[label] = result
-        print(f'static members: {sum(map(len, files.values()))} files match, property and constant checks pass '
-              'on the host, and both Android links pass', flush=True)
         if self.robolectric_jars:
-            print('static members: offline Robolectric passes against both generators', flush=True)
-        return {'outputs': files, 'mutated_inputs': manifest_inputs(mutated), 'mutated_outputs': mutated_files,
-                'custom_inputs': manifest_inputs(custom), 'custom_outputs': custom_files,
-                'robolectric_runner': file_hashes(robolectric_sources, folder), **results}
+            print(f'{folder.name}: offline Robolectric passes against both generators', flush=True)
+        return {'robolectric_runner': file_hashes(robolectric_sources, folder), **results}
 
     def widened_reference_collision(self):
         folder = self.work / 'widened-reference-collision'
@@ -545,6 +587,25 @@ class AccessorCollision {
             'JNI stdio macro collision': ('class Rejected {\nconst eof: Int = 17\n}', 'constant|macro'),
             'non-class root': ('enum Rejected { RED }', 'class|enum'),
             'annotation': ('@Kotlin(Skip)\nclass Rejected { static fun test(): Int }', 'annotat|attribute|plain'),
+            'mixed Kotlin naming attributes': ('@Kotlin(Name = "Renamed", Skip = "Lite")\nclass Rejected { static fun test(): Int }', 'annotat|kotlin|name'),
+            'list-valued Kotlin name': ('@Kotlin(Name = ["Renamed"])\nclass Rejected { static fun test(): Int }', 'annotat|kotlin|name'),
+            'Kotlin name on property container': ('class Rejected {\n@Kotlin("renamed") static property value: Int\n}', 'annotation|property'),
+            'invalid Kotlin name': ('@Kotlin("../Renamed")\nclass Rejected { static fun test(): Int }', 'identif|kotlin|name'),
+            'reserved Kotlin name': ('class Rejected {\n@Kotlin("when") static fun test(): Int\n}', 'identif|kotlin|reserved|name'),
+            'Kotlin runtime class shadow': ('@Kotlin("NativeBase")\nclass Rejected { static fun test(): Int }', 'reserved|collision|shadow'),
+            'renamed class collision': ('@Kotlin("Renamed")\nclass Rejected { static fun test(): Int }\n@Kotlin("Renamed")\nclass Other { static fun test(): Int }', 'collision|duplicate'),
+            'renamed JNI conversion file collision': ('@Kotlin("Renamed")\nclass Rejected { static fun test(): Int }\n@Kotlin("Renamed__Conversion")\nclass Other { static fun test(): Int }', 'collision|duplicate'),
+            'renamed widened overload collision': ('class Rejected {\n@Kotlin("same") static fun one(input: UByte): Int\n@Kotlin("same") static fun two(input: Short): Int\n}', 'signature|colli|overload'),
+            'renamed accessor collision': ('class Rejected {\nstatic property value: Boolean { @Kotlin("same") get }\n@Kotlin("same") static fun other(input: Int): Boolean\n}', 'accessor|colli'),
+            'renamed accessor collides with disposer': ('class Rejected {\nstatic property value: Int { @Kotlin("disposeNativeHandle") get }\n}', 'accessor|reserved|collision'),
+            'renamed JNI parameter C++ keyword': ('class Rejected {\nstatic fun test(@Kotlin("constexpr") value: Int): Int\n}', 'identif|cpp|parameter|reserved|name'),
+            'renamed JNI parameter C++ macro': ('class Rejected {\nstatic fun test(@Kotlin("NULL") value: Int): Int\n}', 'parameter|reserved|name'),
+            'renamed JNI parameter stdio macro': ('class Rejected {\nstatic fun test(@Kotlin("L_tmpnam") value: Int): Int\n}', 'parameter|reserved|name'),
+            'renamed JNI parameter errno macro': ('class Rejected {\nstatic fun test(@Kotlin("EINVAL") value: Int): Int\n}', 'parameter|reserved|name'),
+            'renamed JNI parameter shadows C++ type': ('class Rejected {\nstatic fun test(@Kotlin("int32_t") first: Int, second: Int): Int\n}', 'parameter|reserved|name'),
+            'renamed JNI parameter local collision': ('class Rejected {\nstatic fun test(first: Int, @Kotlin("jfirst") second: Int): Int\n}', 'parameter|colli'),
+            'renamed constant collision': ('class Rejected {\n@Kotlin("same") const first: Int = 1\n@Kotlin("same") const second: Int = 2\n}', 'constant|colli'),
+            'renamed constant shadows special values': ('class Rejected {\n@Kotlin("Float") const first: Int = 1\nconst second: Float = NaN\n}', 'shadow|constant'),
             'documentation link': ('// See [Rejected].\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
             'documentation formatting': ('// Read **this** text.\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
             'platform documentation': ('// Read {@Kotlin this}.\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
@@ -580,12 +641,27 @@ class AccessorCollision {
             outcomes[name] = {'sha256': digest(source.read_bytes()), 'diagnostic': outcome}
             compare(f'{name} MAIN unchanged', expected, manifest(main))
             compare(f'{name} COMMON unchanged', expected, manifest(common))
+        child = folder / 'Child.lime'
+        source.write_text('package sample.rejected\n@Kotlin("child")\nclass Rejected { static fun test(): Int }\n',
+                          encoding='utf-8')
+        child.write_text('package sample.rejected.child\nclass Child { static fun test(): Int }\n',
+                         encoding='utf-8')
+        outcome = self.native([accepted, source, child], main, common, failure='class conflicts with package')
+        outcomes['renamed class conflicts with package'] = {
+            'inputs': file_hashes([source, child], folder), 'diagnostic': outcome.strip(),
+        }
+        compare('class and package collision MAIN unchanged', expected, manifest(main))
+        compare('class and package collision COMMON unchanged', expected, manifest(common))
         option_file = folder / 'options.json'
         option_file.write_text(json.dumps({**DEFAULT_OPTIONS, 'kotlin_internal_package': ['sample', 'rejected']}),
                                encoding='utf-8')
-        for package, class_name in [('sample.rejected', 'jvm_field'), ('sample.rejected', 'mutable_list'),
-                                    ('sample.rejected.time', 'comparable')]:
-            source.write_text(f'package {package}\nclass {class_name} {{ static fun test(): Int }}\n',
+        for package, class_name, annotation in [
+            ('sample.rejected', 'jvm_field', ''),
+            ('sample.rejected', 'mutable_list', ''),
+            ('sample.rejected.time', 'comparable', ''),
+            ('sample.rejected.time', 'java_module', '@Kotlin("java")\n'),
+        ]:
+            source.write_text(f'package {package}\n{annotation}class {class_name} {{ static fun test(): Int }}\n',
                               encoding='utf-8')
             outcome = self.native([accepted, source], main, common, option_file, failure='shadows a Kotlin runtime type')
             name = f'runtime type shadowing {class_name}'
@@ -650,7 +726,8 @@ def main(args, work):
         'android_jar_sha256': digest(oracle.android_jar.read_bytes()),
         'fixture_sha256': file_hashes([HERE / name for name in
                                        ('ScalarProbe.lime', 'Consumer.kt', 'consumer.cpp', 'StaticMembers.lime',
-                                        'StaticMembersConsumer.kt', 'static_members.cpp', 'check',
+                                        'StaticMembersConsumer.kt', 'static_members.cpp', 'NamingProbe.lime',
+                                        'NamingConsumer.kt', 'naming_consumer.cpp', 'check',
                                         'robolectric-classpath.init.gradle')], HERE),
         'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
         'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
@@ -672,6 +749,7 @@ def main(args, work):
         'documentation': oracle.documentation(),
         'static_functional': oracle.static_functional(),
         'static_members': oracle.static_members(),
+        'explicit_kotlin_names': oracle.explicit_names(),
         'static_member_reference_failures': oracle.static_member_reference_failures(),
         'widened_reference_collision': oracle.widened_reference_collision(),
         'negative': oracle.negatives(original),

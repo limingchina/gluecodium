@@ -106,6 +106,14 @@ point or exponent. Kotlin's emitted `Long` literal range excludes the
 signed minimum and unsigned values above `Long.MAX_VALUE`. Static property
 calls retain the full 64-bit representation.
 
+Use `@Kotlin("name")` or `@Kotlin(Name = "name")` on a supported class,
+static function, parameter, explicit property accessor or class constant.
+The new name preserves its spelling, including case and underscores. JNI
+uses the corresponding JVM name and C++ generation uses the original LIME
+name. The annotation accepts one string containing an unescaped ASCII
+Kotlin identifier. Name-rule files and other Kotlin attribute values remain
+outside the current scope.
+
 ```json
 {
   "schema": "gluecodium.android-kotlin.options",

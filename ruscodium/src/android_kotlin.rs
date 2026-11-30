@@ -4,6 +4,8 @@ use crate::{Decl, Model, TypeRef};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod jni_parameter_macros;
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
@@ -40,6 +42,89 @@ fn identifier(s: &str) -> bool {
     let mut b = s.bytes();
     b.next().is_some_and(|c| c.is_ascii_alphabetic())
         && b.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+// Explicit Kotlin names are used verbatim, including underscores and case.
+fn kotlin_identifier(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    bytes
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && s.bytes().any(|c| c != b'_')
+        && ![
+            "as",
+            "break",
+            "class",
+            "continue",
+            "do",
+            "else",
+            "false",
+            "for",
+            "fun",
+            "if",
+            "in",
+            "interface",
+            "is",
+            "null",
+            "object",
+            "package",
+            "return",
+            "super",
+            "this",
+            "throw",
+            "true",
+            "try",
+            "typealias",
+            "typeof",
+            "val",
+            "var",
+            "when",
+            "while",
+        ]
+        .contains(&s)
+}
+fn reserved_kotlin_function(name: &str) -> bool {
+    [
+        "disposeNativeHandle",
+        "cacheThisInstance",
+        "equals",
+        "hashCode",
+        "toString",
+        "getClass",
+        "wait",
+        "notify",
+        "notifyAll",
+        "clone",
+        "finalize",
+    ]
+    .contains(&name)
+}
+fn insert_package_paths(paths: &mut BTreeSet<String>, package: &str) {
+    paths.insert(package.to_owned());
+    for (index, _) in package.match_indices('.') {
+        paths.insert(package[..index].to_owned());
+    }
+}
+fn kotlin_override(d: &Decl) -> Result<Option<String>, String> {
+    if d.annotations.is_empty() {
+        return Ok(None);
+    }
+    if d.annotations.len() != 1 {
+        return Err("unsupported annotations".into());
+    }
+    let a = &d.annotations[0];
+    if a.name != "Kotlin" || a.values.len() != 1 || a.raw.contains('[') {
+        return Err("unsupported annotations".into());
+    }
+    let v = &a.values[0];
+    if !matches!(v.name.as_deref(), None | Some("Name")) || v.values.len() != 1 {
+        return Err("unsupported Kotlin annotation".into());
+    }
+    let value = crate::decode_lime_string(&v.values[0]).map_err(|_| "invalid Kotlin name")?;
+    if !kotlin_identifier(&value) {
+        return Err(format!("invalid Kotlin name {value:?}"));
+    }
+    Ok(Some(value))
 }
 fn reserved(s: &str) -> bool {
     [
@@ -328,17 +413,17 @@ fn constant_literal(d: &Decl) -> Result<(), String> {
     }
     Ok(())
 }
-fn plain(d: &Decl) -> Result<(), String> {
+fn plain(d: &Decl, allow_kotlin_name: bool) -> Result<Option<String>, String> {
     if !d.throws_docs.is_empty() {
         return Err("unsupported API documentation".into());
     }
-    if !d.annotations.is_empty() || d.descriptor.is_some() {
+    if (!allow_kotlin_name && !d.annotations.is_empty()) || d.descriptor.is_some() {
         return Err("unsupported annotations or external binding".into());
     }
     if d.value.is_some() || d.literal.is_some() {
         return Err("unsupported default value".into());
     }
-    Ok(())
+    kotlin_override(d)
 }
 // Inspect source as well as parsed blocks: the adapter discards unknown and
 // repeated blocks, so its graph alone cannot establish that no docs were lost.
@@ -520,25 +605,24 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(".");
     let duration_package = format!("{runtime_package}.time");
-    let constant_packages: BTreeSet<String> = model
+    let mut package_paths = BTreeSet::new();
+    insert_package_paths(&mut package_paths, &duration_package);
+    let mut constant_packages = BTreeSet::new();
+    for file in model
         .files
         .iter()
-        .filter(|f| {
-            f.declarations
-                .iter()
-                .any(|d| d.children.iter().any(|c| c.kind == "const"))
-        })
-        .map(|f| {
-            format!(
-                "{base_package}.{}",
-                f.package
-                    .split('.')
-                    .map(|p| p.replace('_', ""))
-                    .collect::<Vec<_>>()
-                    .join(".")
-            )
-        })
-        .collect();
+        .filter(|file| !file.declarations.is_empty())
+    {
+        let package = format!("{base_package}.{}", file.package.replace('_', ""));
+        insert_package_paths(&mut package_paths, &package);
+        if file
+            .declarations
+            .iter()
+            .any(|d| d.children.iter().any(|c| c.kind == "const"))
+        {
+            constant_packages.insert(package);
+        }
+    }
     let mut classes = BTreeSet::new();
     let mut output_paths = BTreeSet::new();
     for file in &model.files {
@@ -561,25 +645,21 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 return Err(format!("{}: unsupported package name", file.path));
             }
         }
-        let normalized_package = file
-            .package
-            .split('.')
-            .map(|component| component.replace('_', ""))
-            .collect::<Vec<_>>()
-            .join(".");
+        let normalized_package = file.package.replace('_', "");
         let api_package = format!("{base_package}.{normalized_package}");
         for class in &file.declarations {
             let mut check = || -> Result<(), String> {
-                plain(class)?;
+                let explicit_class_name = plain(class, true)?;
                 documentation(class, false)?;
                 if class.kind != "class" || !class.modifiers.is_empty() || !class.parents.is_empty()
                 {
                     return Err("only final top-level classes are supported".into());
                 }
-                let class_name = name(&class.name, true)?;
-                if !crate::cpp_generation::cpp_identifier(&class_name) {
-                    return Err(format!("invalid C++ class name: {class_name}"));
+                let cpp_class_name = name(&class.name, true)?;
+                if !crate::cpp_generation::cpp_identifier(&cpp_class_name) {
+                    return Err(format!("invalid C++ class name: {cpp_class_name}"));
                 }
+                let class_name = explicit_class_name.unwrap_or_else(|| cpp_class_name.clone());
                 if [
                     "NativeBase",
                     "AbstractNativeList",
@@ -606,6 +686,10 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 if class_name == "JvmField" && constant_packages.contains(&api_package) {
                     return Err("class name JvmField shadows the Kotlin annotation".into());
                 }
+                let class_path = format!("{api_package}.{class_name}");
+                if package_paths.contains(&class_path) {
+                    return Err(format!("Kotlin class conflicts with package: {class_path}"));
+                }
                 // A same-package class takes precedence over the implicit
                 // Kotlin imports used in the unchanged common helpers.
                 if (api_package == runtime_package
@@ -623,7 +707,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     ]
                     .contains(&class_name.as_str()))
                     || (api_package == duration_package
-                        && ["ArithmeticException", "Comparable", "Throws"]
+                        && ["ArithmeticException", "Comparable", "Throws", "java"]
                             .contains(&class_name.as_str()))
                 {
                     return Err(format!(
@@ -635,7 +719,9 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     return Err(format!("class name collision: {key}"));
                 }
                 let jni = format!("{}_{}", normalized_package.replace('.', "_"), class_name);
-                if !output_paths.insert(jni) {
+                if !output_paths.insert(jni.clone())
+                    || !output_paths.insert(format!("{jni}__Conversion"))
+                {
                     return Err("JNI output name collision".into());
                 }
                 let mut methods = BTreeSet::new();
@@ -643,9 +729,10 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 let mut accessor_names = BTreeSet::new();
                 let mut cpp_accessors = BTreeSet::new();
                 let mut constants = BTreeSet::new();
+                let mut cpp_constants = BTreeSet::new();
                 for member in &class.children {
                     if member.kind == "property" {
-                        plain(member)?;
+                        plain(member, false)?;
                         documentation(member, false)?;
                         if member.modifiers != ["static"] || member.throws.is_some() {
                             return Err("only static properties are supported".into());
@@ -663,7 +750,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             return Err("invalid property accessors".into());
                         }
                         for a in &member.children {
-                            plain(a)?;
+                            plain(a, true)?;
                             documentation(a, false)?;
                             if a.kind != "accessor"
                                 || !a.modifiers.is_empty()
@@ -680,9 +767,23 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             if setter && !has_setter {
                                 continue;
                             }
-                            let n = kotlin_accessor(&member.name, t.name == "Boolean", setter)?;
-                            if !identifier(&n) || reserved(&n) || !accessor_names.insert(n.clone())
+                            let original =
+                                kotlin_accessor(&member.name, t.name == "Boolean", setter)?;
+                            let explicit_name = member
+                                .children
+                                .iter()
+                                .find(|a| a.name == if setter { "set" } else { "get" })
+                                .map(kotlin_override)
+                                .transpose()?
+                                .flatten();
+                            if let Some(n) = explicit_name
+                                .as_deref()
+                                .filter(|n| reserved_kotlin_function(n))
                             {
+                                return Err(format!("reserved property accessor name: {n}"));
+                            }
+                            let n = explicit_name.unwrap_or(original);
+                            if !kotlin_identifier(&n) || !accessor_names.insert(n.clone()) {
                                 return Err(format!("colliding property accessor: {n}"));
                             }
                             let cpp = crate::template::native_cpp::cpp_rule_name(
@@ -699,8 +800,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         }
                     } else if member.kind == "const" {
                         documentation(member, false)?;
-                        if !member.annotations.is_empty()
-                            || member.descriptor.is_some()
+                        if member.descriptor.is_some()
                             || !member.modifiers.is_empty()
                             || !member.params.is_empty()
                             || !member.children.is_empty()
@@ -710,9 +810,34 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             return Err("unsupported constant".into());
                         }
                         constant_literal(member)?;
-                        let n = constant_name(&member.name)?;
-                        if n == class_name || !constants.insert(n.clone()) {
+                        let cpp_n = constant_name(&member.name)?;
+                        let n = kotlin_override(member)?.unwrap_or_else(|| cpp_n.clone());
+                        if cpp_n == cpp_class_name
+                            || !cpp_constants.insert(cpp_n)
+                            || n == class_name
+                            || !constants.insert(n.clone())
+                        {
                             return Err(format!("colliding constant: {n}"));
+                        }
+                    }
+                }
+                // Special floating-point literals render as Float.NaN or
+                // Double.POSITIVE_INFINITY in the same companion object.
+                for member in &class.children {
+                    if member.kind == "const" {
+                        if let (Some(t), Some(l)) = (&member.ty, &member.literal) {
+                            let raw: String =
+                                l.raw.chars().filter(|c| !c.is_whitespace()).collect();
+                            if ["Float", "Double"].contains(&t.name.as_str())
+                                && ["NaN", "Infinity", "+Infinity", "-Infinity"]
+                                    .contains(&raw.as_str())
+                                && constants.contains(&t.name)
+                            {
+                                return Err(format!(
+                                    "constant name shadows {} special values",
+                                    t.name
+                                ));
+                            }
                         }
                     }
                 }
@@ -720,7 +845,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     if method.kind == "property" || method.kind == "const" {
                         continue;
                     }
-                    plain(method)?;
+                    let explicit_method_name = plain(method, true)?;
                     documentation(method, true)?;
                     if method.kind != "fun"
                         || method.modifiers != ["static"]
@@ -728,22 +853,8 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     {
                         return Err("only non-throwing static functions are supported".into());
                     }
-                    let method_name = name(&method.name, false)?;
-                    if [
-                        "disposeNativeHandle",
-                        "cacheThisInstance",
-                        "equals",
-                        "hashCode",
-                        "toString",
-                        "getClass",
-                        "wait",
-                        "notify",
-                        "notifyAll",
-                        "clone",
-                        "finalize",
-                    ]
-                    .contains(&method_name.as_str())
-                    {
+                    let method_name = explicit_method_name.unwrap_or(name(&method.name, false)?);
+                    if reserved_kotlin_function(&method_name) {
                         return Err(format!("reserved function name: {method_name}"));
                     }
                     if accessor_names.contains(&method_name) || constants.contains(&method_name) {
@@ -758,7 +869,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         false,
                     )?;
                     if cpp_accessors.contains(&cpp_method)
-                        || constants.contains(&cpp_method)
+                        || cpp_constants.contains(&cpp_method)
                         || !crate::cpp_generation::cpp_identifier(&cpp_method)
                     {
                         return Err(format!(
@@ -773,11 +884,36 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     let mut signature = String::new();
                     let mut cpp_signature = Vec::new();
                     for param in &method.params {
-                        plain(param)?;
+                        let explicit_param_name = plain(param, true)?;
                         documentation(param, false)?;
-                        let param_name = name(&param.name, false)?;
-                        if ["nativeHandle", "tag", "_jenv", "_jinstance", "_result"]
-                            .contains(&param_name.as_str())
+                        let param_name = explicit_param_name.unwrap_or(name(&param.name, false)?);
+                        if !crate::cpp_generation::cpp_identifier(&param_name)
+                            || jni_parameter_macros::contains(&param_name)
+                            || constant_macro(&param_name)
+                            || param_name.starts_with("__")
+                            || param_name.starts_with('_')
+                                && param_name
+                                    .as_bytes()
+                                    .get(1)
+                                    .is_some_and(u8::is_ascii_uppercase)
+                            // The JNI template reuses these unqualified type
+                            // names when declaring subsequent parameter locals.
+                            || [
+                                "nativeHandle",
+                                "tag",
+                                "_jenv",
+                                "_jinstance",
+                                "_result",
+                                "int8_t",
+                                "uint8_t",
+                                "int16_t",
+                                "uint16_t",
+                                "int32_t",
+                                "uint32_t",
+                                "int64_t",
+                                "uint64_t",
+                            ]
+                                .contains(&param_name.as_str())
                             || !params.insert(param_name.clone())
                         {
                             return Err(format!(
@@ -816,9 +952,8 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         return Err(format!("colliding C++ function signature: {cpp_method}"));
                     }
                 }
-                if constants
-                    .iter()
-                    .any(|n| accessor_names.contains(n) || cpp_accessors.contains(n))
+                if constants.iter().any(|n| accessor_names.contains(n))
+                    || cpp_constants.iter().any(|n| cpp_accessors.contains(n))
                 {
                     return Err("constant name collides with property accessor".into());
                 }
@@ -962,7 +1097,7 @@ pub fn generate(
             .and_then(|v| v.last())
             .and_then(Value::as_str)
             .ok_or("invalid class name")?;
-        let class_name = name(raw_name, true)?;
+        let class_name = crate::template::native_android::effective_class_name(&graph, element)?;
         let head = graph
             .property(&path, "head")?
             .ok_or("missing class package")?;
@@ -1055,7 +1190,7 @@ pub fn generate(
             .and_then(|v| v.last())
             .and_then(Value::as_str)
             .ok_or("invalid class name")?;
-        let class_name = name(raw_name, true)?;
+        let class_name = crate::template::native_android::effective_class_name(&graph, element)?;
         let head = graph
             .property(&path, "head")?
             .ok_or("missing class package")?;
@@ -1079,7 +1214,7 @@ pub fn generate(
         let conversion = format!("{jni_name}__Conversion");
         let mut cpp_path = options.cpp_root_namespace.clone();
         cpp_path.extend(head);
-        cpp_path.push(class_name.clone());
+        cpp_path.push(name(raw_name, true)?);
         let cpp_header = format!("{}.h", cpp_path.join("/"));
         let mut data = json!({"container":element,"internalNamespace":options.cpp_internal_namespace,"platformName":"kotlin"});
         let contents = renderer
@@ -1140,6 +1275,34 @@ mod tests {
             files: vec![parse("test.lime", &text, false)?],
         };
         validate(&model, &Options::default())
+    }
+
+    #[test]
+    fn explicit_names_guard_kotlin_jni_and_original_cpp_names() {
+        check(r#"@Kotlin("Renamed_Api") class A {
+            @Kotlin(Name="NewValue") const old_value: UInt = 2
+            @Kotlin("renamed") static fun old(@Kotlin("public_arg") arg: Int): Int
+            static property flag: Boolean { @Kotlin("read_flag") get @Kotlin(Name="write_flag") set }
+        }"#).unwrap();
+        for source in [
+            r#"@Kotlin("same") class A {} @Kotlin("same") class B {}"#,
+            r#"@Kotlin("A__Conversion") class A {} @Kotlin("A") class B {}"#,
+            r#"class A { @Kotlin("same") static fun a(v: UByte) @Kotlin("same") static fun b(v: Short) }"#,
+            r#"class A { static property p: Int { @Kotlin("same") get } @Kotlin("same") static fun f(v: Int) }"#,
+            r#"class A { static fun f(@Kotlin("decltype") p: Int) }"#,
+            r#"class A { static fun f(@Kotlin("JNI_OK") p: Int) }"#,
+            r#"class A { static fun f(@Kotlin("NULL") p: Int) }"#,
+            r#"class A { static fun f(@Kotlin("EOF") p: Int) }"#,
+            r#"class A { static fun f(@Kotlin("a") p: Int, @Kotlin("ja") q: Int) }"#,
+            r#"class A { @Kotlin("Float") const value: Int = 1 const special: Float = NaN }"#,
+            r#"@Kotlin("class") class A {}"#,
+            r#"@Kotlin("a/b") class A {}"#,
+            r#"@Kotlin(Name=["Foo"]) class A {}"#,
+            r#"@Kotlin(Name="Foo", Other="bar") class A {}"#,
+            r#"class A { @Kotlin("ignored") static property p: Int }"#,
+        ] {
+            assert!(check(source).is_err(), "accepted {source}");
+        }
     }
 
     #[test]

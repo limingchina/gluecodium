@@ -44,6 +44,29 @@ fn source_name(g: &Graph, v: &Value) -> Result<String, String> {
         .ok_or("missing source name")?
         .to_owned())
 }
+fn explicit_name(g: &Graph, v: &Value) -> Result<Option<String>, String> {
+    let attrs = get(g, v, "attributes")?;
+    let id = attrs
+        .get("$ref")
+        .and_then(Value::as_str)
+        .ok_or("invalid attributes")?;
+    let attrs = g
+        .nodes
+        .get(id)
+        .and_then(|n| n.properties.get("attributes"))
+        .ok_or("missing attributes")?;
+    Ok(attrs
+        .get("KOTLIN")
+        .and_then(|v| v.get("NAME"))
+        .and_then(Value::as_str)
+        .map(str::to_owned))
+}
+pub(crate) fn effective_class_name(g: &Graph, v: &Value) -> Result<String, String> {
+    match explicit_name(g, v)? {
+        Some(name) => Ok(name),
+        None => rule(&source_name(g, v)?, true),
+    }
+}
 fn rule(s: &str, upper: bool) -> Result<String, String> {
     let key = if upper { "type" } else { "method" };
     let mut rules = BTreeMap::new();
@@ -151,6 +174,12 @@ impl Resolver {
         Ok(result)
     }
     fn accessor_name(&self, g: &Graph, v: &Value, mode: &str) -> Result<String, String> {
+        let function = get(g, v, mode)?;
+        if !function.is_null() {
+            if let Some(name) = explicit_name(g, &function)? {
+                return Ok(name);
+            }
+        }
         let typ = get(g, &get(g, v, "typeRef")?, "type")?;
         let id = get(g, &typ, "typeId")?;
         let boolean = id.get("name").and_then(Value::as_str) == Some("BOOLEAN");
@@ -240,7 +269,7 @@ impl Resolver {
                 Ok(self.basic(id)?.to_owned())
             }
             "LimeClass" => {
-                let n = rule(&source_name(g, v)?, true)?;
+                let n = effective_class_name(g, v)?;
                 if matches!(self.target, Target::Kotlin) {
                     return Ok(n);
                 }
@@ -265,13 +294,26 @@ impl Resolver {
                 {
                     Ok(n.clone())
                 } else {
-                    rule(&source_name(g, v)?, false)
+                    match explicit_name(g, v)? {
+                        Some(n) => Ok(n),
+                        None => rule(&source_name(g, v)?, false),
+                    }
                 }
             }
-            "LimeParameter" | "LimeProperty" => rule(&source_name(g, v)?, false),
-            "LimeConstant" => {
-                native_cpp::cpp_rule_name(&BTreeMap::new(), "constant", &source_name(g, v)?, false)
-            }
+            "LimeParameter" => match explicit_name(g, v)? {
+                Some(n) => Ok(n),
+                None => rule(&source_name(g, v)?, false),
+            },
+            "LimeProperty" => rule(&source_name(g, v)?, false),
+            "LimeConstant" => match explicit_name(g, v)? {
+                Some(n) => Ok(n),
+                None => native_cpp::cpp_rule_name(
+                    &BTreeMap::new(),
+                    "constant",
+                    &source_name(g, v)?,
+                    false,
+                ),
+            },
             "LimeValue$Special" => {
                 let typ = get(g, &get(g, v, "typeRef")?, "type")?;
                 let id = get(g, &typ, "typeId")?;

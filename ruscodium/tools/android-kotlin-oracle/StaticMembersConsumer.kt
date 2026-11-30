@@ -2,7 +2,7 @@ import com.example.sample.members.ConstantsOnly
 import com.example.sample.members.PropertyOnly
 import com.example.sample.members.StaticMembers as Api
 
-fun verifyStaticMembers(library: String) {
+fun verifyBindings(library: String) {
     System.load(library)
     check(Api.ENABLED_DEFAULT)
     check(Api.SMALLEST_BYTE == Byte.MIN_VALUE)
@@ -39,6 +39,6 @@ fun verifyStaticMembers(library: String) {
 }
 
 fun main(args: Array<String>) {
-    verifyStaticMembers(args.single())
-    println("Static member JNI checks passed")
+    verifyBindings(args.single())
+    println("Kotlin/JNI binding checks passed")
 }
