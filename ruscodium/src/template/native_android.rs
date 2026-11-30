@@ -15,6 +15,7 @@ pub(crate) struct Resolver {
     pub target: Target,
     pub base_package: Vec<String>,
     overloaded: BTreeSet<String>,
+    accessors: BTreeMap<String, String>,
 }
 fn class<'a>(g: &'a Graph, v: &Value) -> Result<&'a str, String> {
     let id = v
@@ -108,7 +109,22 @@ impl Resolver {
             target,
             base_package,
             overloaded: BTreeSet::new(),
+            accessors: BTreeMap::new(),
         };
+        for (id, node) in &g.nodes {
+            if !node.class.ends_with(".LimeProperty") {
+                continue;
+            }
+            let property = serde_json::json!({"$ref": id});
+            for mode in ["getter", "setter"] {
+                let function = get(g, &property, mode)?;
+                if let Some(id) = function.get("$ref").and_then(Value::as_str) {
+                    result
+                        .accessors
+                        .insert(id.to_owned(), result.accessor_name(g, &property, mode)?);
+                }
+            }
+        }
         if matches!(target, Target::Jni) {
             for (id, node) in &g.nodes {
                 if !node.class.ends_with(".LimeClass") {
@@ -133,6 +149,19 @@ impl Resolver {
             }
         }
         Ok(result)
+    }
+    fn accessor_name(&self, g: &Graph, v: &Value, mode: &str) -> Result<String, String> {
+        let typ = get(g, &get(g, v, "typeRef")?, "type")?;
+        let id = get(g, &typ, "typeId")?;
+        let boolean = id.get("name").and_then(Value::as_str) == Some("BOOLEAN");
+        let mut rules = BTreeMap::new();
+        rules.insert(mode.to_owned(), "lowerCamelCase".to_owned());
+        native_cpp::cpp_rule_name(
+            &rules,
+            mode,
+            &source_name(g, v)?,
+            boolean && mode == "getter",
+        )
     }
     fn signature(&self, g: &Graph, v: &Value) -> Result<String, String> {
         match class(g, v)? {
@@ -228,7 +257,56 @@ impl Resolver {
                 components.push(n);
                 Ok(components.join("/"))
             }
-            "LimeFunction" | "LimeParameter" => rule(&source_name(g, v)?, false),
+            "LimeFunction" => {
+                if let Some(n) = v
+                    .get("$ref")
+                    .and_then(Value::as_str)
+                    .and_then(|id| self.accessors.get(id))
+                {
+                    Ok(n.clone())
+                } else {
+                    rule(&source_name(g, v)?, false)
+                }
+            }
+            "LimeParameter" | "LimeProperty" => rule(&source_name(g, v)?, false),
+            "LimeConstant" => {
+                native_cpp::cpp_rule_name(&BTreeMap::new(), "constant", &source_name(g, v)?, false)
+            }
+            "LimeValue$Special" => {
+                let typ = get(g, &get(g, v, "typeRef")?, "type")?;
+                let id = get(g, &typ, "typeId")?;
+                let prefix = if id.get("name").and_then(Value::as_str) == Some("FLOAT") {
+                    "Float"
+                } else {
+                    "Double"
+                };
+                let value = get(g, v, "value")?;
+                let suffix = match value.get("name").and_then(Value::as_str) {
+                    Some("NAN") => "NaN",
+                    Some("INFINITY") => "POSITIVE_INFINITY",
+                    Some("NEGATIVE_INFINITY") => "NEGATIVE_INFINITY",
+                    _ => return Err("invalid special value".into()),
+                };
+                Ok(format!("{prefix}.{suffix}"))
+            }
+            "LimeValue$Literal" => {
+                let typ = get(g, &get(g, v, "typeRef")?, "type")?;
+                let id = get(g, &typ, "typeId")?;
+                let id = id
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or("invalid literal type")?;
+                let value = get(g, v, "value")?
+                    .as_str()
+                    .ok_or("invalid literal value")?
+                    .to_owned();
+                let suffix = match id {
+                    "FLOAT" => "f",
+                    "UINT32" | "UINT64" | "INT64" => "L",
+                    _ => "",
+                };
+                Ok(format!("{value}{suffix}"))
+            }
             _ => Err(format!("unsupported Android/Kotlin name receiver {kind}")),
         }
     }
@@ -253,6 +331,14 @@ impl Resolver {
             // The static slice admits public top-level classes and public functions.
             return Ok(Some(String::new()));
         }
+        if ["getter", "setter"].contains(&mode) && class(g, v)? == "LimeProperty" {
+            let result = self.accessor_name(g, v, mode)?;
+            return Ok(Some(if selector == "mangled" {
+                mangle(&result)
+            } else {
+                result
+            }));
+        }
         if mode != "name" {
             return Err(format!("unsupported Android/Kotlin name mode {mode}"));
         }
@@ -270,6 +356,10 @@ impl Resolver {
             "shouldRetain" | "needsDisposer" | "needsCompanionObject" | "isJniPrimitive" => {
                 Ok(true)
             }
+            "hasStaticProperties" => Ok(!get(g, v, "properties")?
+                .as_array()
+                .ok_or("invalid properties")?
+                .is_empty()),
             "hasStaticFunctions" => Ok(!get(g, v, "functions")?
                 .as_array()
                 .ok_or("invalid functions")?
@@ -278,7 +368,6 @@ impl Resolver {
             "hasAnyComment" => self.has_comment(g, v),
             "isInternal"
             | "hasFactoryOnlyCompanion"
-            | "hasStaticProperties"
             | "isExceptionSameForCtorAndHookFun"
             | "returnsOpaqueHandle"
             | "hasExternalConverter"
@@ -290,7 +379,7 @@ impl Resolver {
     }
     fn has_comment(&self, g: &Graph, v: &Value) -> Result<bool, String> {
         let kind = class(g, v)?;
-        if !matches!(kind, "LimeClass" | "LimeFunction") {
+        if !matches!(kind, "LimeClass" | "LimeFunction" | "LimeConstant") {
             return Ok(false);
         }
         let nonempty = |comment: &Value| -> Result<bool, String> {

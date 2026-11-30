@@ -17,6 +17,10 @@ LIME files together and links them with their original handwritten C++.
 It runs 37 upstream assertions against each generator through host JNI with
 JUnit. The harness removes the Robolectric imports and runner annotations from
 temporary copies, preserves the test bodies, and loads the library directly.
+The static member case compares mutable and read-only properties plus scalar
+constants and exercises the emitted JNI accessors and Kotlin fields. It includes
+separate property-only and constant-only classes, custom options, and input
+changes to an accessor and two constants.
 
 Run from the repository root on Linux x86-64 with Rust, Python 3, Java 17, a
 host C++17 compiler, Android SDK API 31 and Android NDK 24.0.8215888. Build the
@@ -39,6 +43,28 @@ The cached compiler libraries are in the Gradle 8.9 distribution under
 `/workspace/.gluecodium-env/gradle/wrapper/dists`. The check uses JUnit 4 and
 Hamcrest from the same directory by default. Supply standalone jars with
 `--junit-jar` and `--hamcrest-jar` when needed.
+
+After running the upstream Robolectric suite once, use its cached dependencies
+to run the original 37 scalar tests and the static member consumer against
+both generators under Robolectric. The oracle compiles the original scalar
+tests and application with a temporary `BuildConfig` pointing at each host
+library. From the repository root, set `FUNCTIONAL_MAVEN_LOCAL` to the Maven
+local repository used for the upstream run and `ROBOLECTRIC_SDK_JARS` to a
+directory containing the cached `android-all-instrumented-*.jar` files.
+
+```sh
+./functional-tests/gradlew -p functional-tests --offline \
+  -Dmaven.repo.local="$FUNCTIONAL_MAVEN_LOCAL" \
+  -Druscodium.robolectric.classpath=/tmp/ruscodium-robolectric.classpath \
+  -I "$PWD/ruscodium/tools/android-kotlin-oracle/robolectric-classpath.init.gradle" \
+  -Pandroid-kotlin -PhostOnly -PgluecodiumVersion=14.3.0 \
+  :functional:ruscodiumRobolectricClasspath
+
+ruscodium/tools/android-kotlin-oracle/check \
+  --kotlin-lib "$KOTLIN_COMPILER_LIB" \
+  --robolectric-classpath /tmp/ruscodium-robolectric.classpath \
+  --robolectric-sdk-jars "$ROBOLECTRIC_SDK_JARS"
+```
 
 The check requires every packaged JVM template to match the source template.
 It compiles all generated Kotlin and C++/JNI translation units, compares JVM

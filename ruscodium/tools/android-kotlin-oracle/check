@@ -62,6 +62,15 @@ class Oracle:
             raise ValueError(f'expected exactly one Kotlin standard library in {args.kotlin_lib}')
         self.stdlib = libraries[0]
         self.kotlinc = [self.java, '-cp', f'{args.kotlin_lib}/*', 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler']
+        self.robolectric_jars = []
+        if args.robolectric_classpath:
+            self.robolectric_jars = [
+                Path(line) for line in args.robolectric_classpath.read_text(encoding='utf-8').splitlines() if line
+            ]
+            if not self.robolectric_jars or not all(path.is_file() for path in self.robolectric_jars):
+                raise ValueError('Robolectric classpath must list existing jar paths, one per line')
+            if not args.robolectric_sdk_jars.is_dir():
+                raise ValueError('Robolectric SDK jars path must be a directory')
 
     def run(self, *command, env=None, failure=None, cwd=None):
         command = [str(arg) for arg in command]
@@ -128,6 +137,17 @@ class Oracle:
         classpath = os.pathsep.join(map(str, (self.stdlib, self.android_jar, *dependencies)))
         return self.run(*self.kotlinc, '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath',
                         classpath, '-d', classes, *sources, **kwargs)
+
+    def run_robolectric(self, classes, library_property, test_classes, expected_count):
+        classpath = os.pathsep.join(map(str, (classes, self.stdlib, *self.robolectric_jars)))
+        output = self.run(self.java, '-Xcheck:jni', '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                          '-Drobolectric.offline=true',
+                          f'-Drobolectric.dependency.dir={self.args.robolectric_sdk_jars}',
+                          library_property, '-cp', classpath, 'org.junit.runner.JUnitCore', *test_classes)
+        suffix = 'test' if expected_count == 1 else 'tests'
+        if f'OK ({expected_count} {suffix})' not in output.splitlines():
+            raise ValueError(f'unexpected Robolectric result: {output!r}')
+        return output.strip()
 
     def build_native(self, output, main, common, sources, required_symbols, flags=()):
         native_flags = ['-std=c++17', '-shared', '-fPIC', '-pthread', '-Wl,--no-undefined',
@@ -323,6 +343,17 @@ class Documented {
     org.junit.runner.JUnitCore.main(*args.drop(1).toTypedArray())
 }
 ''', encoding='utf-8')
+        robolectric_sources = []
+        if self.robolectric_jars:
+            application = test_dir.parent / 'RobolectricApplication.kt'
+            build_config = folder / 'BuildConfig.kt'
+            build_config.write_text('''package com.here.gluecodium.test.functional
+
+object BuildConfig {
+    val NATIVE_LIB_HOST_DIR: String = System.getProperty("oracle.host.library.dir")
+}
+''', encoding='utf-8')
+            robolectric_sources = [application, build_config]
         android_exports = {'Java_com_here_android_test_StaticIntMethods_returnNextNumberInt8',
                            'Java_com_here_android_test_StaticBooleanMethods_returnInvertedBoolean',
                            'Java_com_here_android_test_StaticFloatDoubleMethods_returnFloat'}
@@ -341,14 +372,97 @@ class Documented {
             if not re.search(r'^OK \(37 tests\)$', result, re.MULTILINE):
                 raise ValueError(f'unexpected static functional result: {result!r}')
             results[label] = {'host_junit_output': result.strip(), 'android': android}
+            if self.robolectric_jars:
+                robolectric_classes = output / 'robolectric-classes'
+                self.compile_kotlin(robolectric_classes, [*kotlin, *tests, *robolectric_sources],
+                                    self.robolectric_jars)
+                libraries = output / 'host-libraries'
+                libraries.mkdir()
+                (libraries / library.name).symlink_to(library)
+                results[label]['robolectric'] = self.run_robolectric(
+                    robolectric_classes, f'-Doracle.host.library.dir={libraries}', test_classes, 37)
         print(f'static functional: all {sum(map(len, files.values()))} files match, 37 host JUnit tests '
               'pass for both generators, and both Android links pass', flush=True)
+        if self.robolectric_jars:
+            print('static functional: all 37 original tests pass offline under Robolectric for both generators',
+                  flush=True)
         return {'upstream_inputs': file_hashes([*sources, *handwritten, *tests, copyright_file], REPO),
                 'host_test_sources': file_hashes([*host_tests, runner], folder),
                 'host_test_count': 37,
+                'robolectric_sources': {str(p): digest(p.read_bytes()) for p in robolectric_sources},
                 'options_sha256': digest((folder / 'options.json').read_bytes()),
                 'junit_libraries': {p.name: digest(p.read_bytes()) for p in deps},
                 'outputs': files, **results}
+
+    def static_members(self):
+        folder = self.work / 'static-members'
+        folder.mkdir()
+        source = HERE / 'StaticMembers.lime'
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        mutated = folder / 'mutation'
+        mutated.mkdir()
+        changed = mutated / source.name
+        changed.write_text(source.read_text(encoding='utf-8')
+                           .replace('enabled_default: Boolean = true', 'enabled_default: Boolean = false')
+                           .replace('default_count: Int = 17', 'default_count: Int = 23')
+                           .replace('fixed_offset: Long { get }', 'offset_value: Int { get set }'),
+                           encoding='utf-8')
+        mutated_files, _, _ = self.compare_generation(mutated, [changed], DEFAULT_OPTIONS)
+        for class_name in ('StaticMembers', 'ConstantsOnly'):
+            path = f'android-kotlin/com/example/sample/members/{class_name}.kt'
+            if files['MAIN'][path] == mutated_files['MAIN'][path]:
+                raise ValueError(f'the static member mutation did not change {path}')
+        custom = folder / 'custom'
+        custom.mkdir()
+        custom_files, _, _ = self.compare_generation(custom, [source], CUSTOM_OPTIONS)
+        prefix = 'Java_com_example_sample_members_StaticMembers_'
+        exports = {prefix + name for name in ('getCount', 'setCount', 'isIsReady', 'setIsReady', 'getFixedOffset',
+                                              'getThreshold', 'setThreshold', 'getBits', 'setBits', 'isSame')}
+        exports.add('Java_com_example_sample_members_PropertyOnly_getTemperature')
+        robolectric_sources = []
+        if self.robolectric_jars:
+            runner = folder / 'StaticMembersRobolectricTest.kt'
+            runner.write_text('''import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class StaticMembersRobolectricTest {
+    @Test fun staticMembersThroughJni() {
+        verifyStaticMembers(System.getProperty("oracle.host.library"))
+    }
+}
+''', encoding='utf-8')
+            robolectric_sources.append(runner)
+        results = {}
+        for label, (main, common) in [('jvm', jvm), ('native', native)]:
+            output = folder / f'{label}-build'
+            output.mkdir()
+            classes = output / 'classes'
+            kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
+            implementation = sorted(p for directory in (main, common) for p in directory.rglob('*.cpp'))
+            self.compile_kotlin(classes, [*kotlin, HERE / 'StaticMembersConsumer.kt', *robolectric_sources],
+                                self.robolectric_jars)
+            library, android = self.build_native(output, main, common, [*implementation, HERE / 'static_members.cpp'],
+                                                 exports if label == 'native' else ())
+            outcome = self.run(self.java, '-Xcheck:jni', '-cp', f'{classes}:{self.stdlib}',
+                               'StaticMembersConsumerKt', library).strip()
+            if outcome != 'Static member JNI checks passed':
+                raise ValueError(f'unexpected static member result: {outcome!r}')
+            result = {'host_jni': outcome, 'android': android}
+            if self.robolectric_jars:
+                result['robolectric'] = self.run_robolectric(
+                    classes, f'-Doracle.host.library={library}', ['StaticMembersRobolectricTest'], 1)
+            results[label] = result
+        print(f'static members: {sum(map(len, files.values()))} files match, property and constant checks pass '
+              'on the host, and both Android links pass', flush=True)
+        if self.robolectric_jars:
+            print('static members: offline Robolectric passes against both generators', flush=True)
+        return {'outputs': files, 'mutated_inputs': manifest_inputs(mutated), 'mutated_outputs': mutated_files,
+                'custom_inputs': manifest_inputs(custom), 'custom_outputs': custom_files,
+                'robolectric_runner': file_hashes(robolectric_sources, folder), **results}
 
     def widened_reference_collision(self):
         folder = self.work / 'widened-reference-collision'
@@ -367,6 +481,39 @@ class Documented {
         print('reference Kotlin compiler confirms the widened Short overload collision', flush=True)
         return {'input_sha256': digest(source.read_bytes()), 'compiler_diagnostic': diagnostic}
 
+    def static_member_reference_failures(self):
+        folder = self.work / 'static-member-reference-failures'
+        folder.mkdir()
+        source = folder / 'ConstantLimits.lime'
+        source.write_text('''package sample.rejected
+class ConstantLimits {
+    const long_minimum: Long = -9223372036854775808
+    const ulong_maximum: ULong = 18446744073709551615
+}
+''', encoding='utf-8')
+        main, common = folder / 'limits-main', folder / 'limits-common'
+        self.reference([source], main, common, DEFAULT_OPTIONS)
+        kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
+        constants = self.compile_kotlin(folder / 'classes', kotlin, failure='out of range').strip()
+        if not all(name in constants for name in ('LONG_MINIMUM', 'ULONG_MAXIMUM')):
+            raise ValueError(f'expected both JVM constant diagnostics: {constants}')
+        accessor = folder / 'AccessorCollision.lime'
+        accessor.write_text('''package sample.rejected
+class AccessorCollision {
+    static property count: Int { get }
+    static fun getCount(input: Boolean): Int
+}
+''', encoding='utf-8')
+        main, common = folder / 'accessor-main', folder / 'accessor-common'
+        self.reference([accessor], main, common, DEFAULT_OPTIONS)
+        header = main / 'android-kotlin/jni/com_example_sample_rejected_AccessorCollision.h'
+        collision = self.run(self.args.cxx, '-std=c++17', '-x', 'c++', '-fsyntax-only',
+                             f'-I{self.args.java_home / "include"}', f'-I{self.args.java_home / "include/linux"}',
+                             header, failure='conflicting declaration|conflicting types').strip()
+        print('reference compilers confirm both Long literal limits and the short JNI accessor collision', flush=True)
+        return {'inputs': file_hashes([source, accessor], folder),
+                'constant_diagnostic': constants, 'accessor_diagnostic': collision}
+
     def negatives(self, original):
         folder = self.work / 'negative'
         folder.mkdir()
@@ -382,6 +529,20 @@ class Documented {
             'nullable scalar': ('class Rejected { static fun test(value: Int?): Int }', 'nullable|scalar|type'),
             'string scalar': ('class Rejected { static fun test(value: String): Int }', 'scalar|type'),
             'instance method': ('class Rejected { fun test(): Int }', 'static|method|function'),
+            'instance property': ('class Rejected {\nproperty value: Int\n}', 'static|property'),
+            'nullable property': ('class Rejected {\nstatic property value: Int?\n}', 'property|type|nullable'),
+            'cached property': ('class Rejected {\n@Cached static property value: Int { get }\n}', 'annotation|cached|property'),
+            'void property': ('class Rejected {\nstatic property value: Void\n}', 'property|type|void'),
+            'normalized accessor collision': ('class Rejected {\nstatic property some_value: Int\nstatic property someValue: Int\n}', 'accessor|colli'),
+            'accessor and function collision': ('class Rejected {\nstatic property count: Int { get }\nstatic fun getCount(input: Boolean): Int\n}', 'accessor|colli'),
+            'string constant': ('class Rejected {\nconst value: String = "unsupported"\n}', 'constant|type'),
+            'Long minimum constant': ('class Rejected {\nconst value: Long = -9223372036854775808\n}', 'constant|range'),
+            'oversized ULong constant': ('class Rejected {\nconst value: ULong = 9223372036854775808\n}', 'constant|range'),
+            'leading-zero constant': ('class Rejected {\nconst value: Int = 012\n}', 'constant|integer|literal|expected|token'),
+            'normalized constant collision': ('class Rejected {\nconst some_value: Int = 1\nconst someValue: Int = 2\n}', 'constant|colli'),
+            'constant annotation shadow': ('class Rejected {\nconst value: Int = 1\n}\nclass JvmField {\nstatic fun enabled(): Boolean\n}', 'annotation|shadow|reserved'),
+            'C++ constant macro collision': ('class Rejected {\nconst int32_max: Int = 17\n}', 'constant|macro'),
+            'JNI stdio macro collision': ('class Rejected {\nconst eof: Int = 17\n}', 'constant|macro'),
             'non-class root': ('enum Rejected { RED }', 'class|enum'),
             'annotation': ('@Kotlin(Skip)\nclass Rejected { static fun test(): Int }', 'annotat|attribute|plain'),
             'documentation link': ('// See [Rejected].\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
@@ -487,7 +648,12 @@ def main(args, work):
         'jvm_jar_sha256': file_hashes(args.jvm_lib.glob('*.jar'), args.jvm_lib),
         'Kotlin_lib_sha256': file_hashes(args.kotlin_lib.glob('*.jar'), args.kotlin_lib),
         'android_jar_sha256': digest(oracle.android_jar.read_bytes()),
-        'fixture_sha256': file_hashes([HERE / name for name in ('ScalarProbe.lime', 'Consumer.kt', 'consumer.cpp', 'check')], HERE),
+        'fixture_sha256': file_hashes([HERE / name for name in
+                                       ('ScalarProbe.lime', 'Consumer.kt', 'consumer.cpp', 'StaticMembers.lime',
+                                        'StaticMembersConsumer.kt', 'static_members.cpp', 'check',
+                                        'robolectric-classpath.init.gradle')], HERE),
+        'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
+        'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
         'java_version': oracle.run(oracle.java, '-version').strip(),
         'kotlin_version': oracle.run(*oracle.kotlinc, '-version', '-no-stdlib', '-no-reflect').strip(),
         'host_cpp_version': oracle.run(args.cxx, '--version').strip(),
@@ -505,6 +671,8 @@ def main(args, work):
         'same_native_base_package': oracle.same_native_base_package(original),
         'documentation': oracle.documentation(),
         'static_functional': oracle.static_functional(),
+        'static_members': oracle.static_members(),
+        'static_member_reference_failures': oracle.static_member_reference_failures(),
         'widened_reference_collision': oracle.widened_reference_collision(),
         'negative': oracle.negatives(original),
         'commands': oracle.commands,
@@ -522,6 +690,10 @@ def parse_args():
                         help='JUnit 4 jar (defaults to junit-4.13.2.jar in --kotlin-lib)')
     parser.add_argument('--hamcrest-jar', type=lambda value: Path(value).resolve(),
                         help='Hamcrest jar (defaults to hamcrest-core-1.3.jar in --kotlin-lib)')
+    parser.add_argument('--robolectric-classpath', type=lambda value: Path(value).resolve(),
+                        help='file listing cached Robolectric runtime jar paths')
+    parser.add_argument('--robolectric-sdk-jars', type=lambda value: Path(value).resolve(),
+                        help='directory containing the Robolectric Android runtime jars')
     parser.add_argument('--java-home', type=lambda value: Path(value).resolve(), default=os.environ.get('JAVA_HOME'),
                         required='JAVA_HOME' not in os.environ)
     parser.add_argument('--android-sdk', type=lambda value: Path(value).resolve(), default=os.environ.get('ANDROID_HOME'),
@@ -530,7 +702,10 @@ def parse_args():
                         required='ANDROID_NDK_HOME' not in os.environ)
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--evidence', type=lambda value: Path(value).resolve())
-    return parser.parse_args()
+    args = parser.parse_args()
+    if bool(args.robolectric_classpath) != bool(args.robolectric_sdk_jars):
+        parser.error('--robolectric-classpath and --robolectric-sdk-jars must be supplied together')
+    return args
 
 
 if __name__ == '__main__':

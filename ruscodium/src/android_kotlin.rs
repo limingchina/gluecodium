@@ -175,6 +175,159 @@ fn ty(t: &TypeRef, allow_void: bool) -> Result<(), String> {
     }
     Ok(())
 }
+fn kotlin_accessor(s: &str, boolean: bool, setter: bool) -> Result<String, String> {
+    let mut rules = BTreeMap::new();
+    let key = if setter { "setter" } else { "getter" };
+    rules.insert(key.to_owned(), "lowerCamelCase".to_owned());
+    crate::template::native_cpp::cpp_rule_name(&rules, key, s, boolean && !setter)
+}
+// Object-like macros from <cstdint> and <jni.h> are visible before the
+// generated C++ class header in JNI translation units. Function-like macros
+// (such as INT32_C) do not expand in a constant declaration.
+fn constant_macro(s: &str) -> bool {
+    if [
+        "NULL",
+        "BUFSIZ",
+        "EOF",
+        "FILENAME_MAX",
+        "FOPEN_MAX",
+        "TMP_MAX",
+        "SEEK_CUR",
+        "SEEK_DATA",
+        "SEEK_END",
+        "SEEK_HOLE",
+        "SEEK_SET",
+        "RENAME_EXCHANGE",
+        "RENAME_NOREPLACE",
+        "RENAME_WHITEOUT",
+        "JNIIMPORT",
+        "JNIEXPORT",
+        "JNICALL",
+        "JNI_FALSE",
+        "JNI_TRUE",
+        "JNI_VERSION_1_1",
+        "JNI_VERSION_1_2",
+        "JNI_VERSION_1_4",
+        "JNI_VERSION_1_6",
+        "JNI_VERSION_1_8",
+        "JNI_VERSION_9",
+        "JNI_VERSION_10",
+        "JDK1_2",
+        "JDK1_4",
+        "JNI_OK",
+        "JNI_ERR",
+        "JNI_EDETACHED",
+        "JNI_EVERSION",
+        "JNI_ENOMEM",
+        "JNI_EEXIST",
+        "JNI_EINVAL",
+        "JNI_COMMIT",
+        "JNI_ABORT",
+    ]
+    .contains(&s)
+    {
+        return true;
+    }
+    let Some((base, suffix)) = s.rsplit_once('_') else {
+        return false;
+    };
+    if !["MIN", "MAX", "WIDTH"].contains(&suffix) {
+        return false;
+    }
+    if ["PTRDIFF", "SIG_ATOMIC", "WCHAR", "WINT"].contains(&base) {
+        return true;
+    }
+    if base == "SIZE" {
+        return suffix != "MIN";
+    }
+    let (unsigned, kind) = if let Some(rest) = base.strip_prefix("UINT") {
+        (true, rest)
+    } else if let Some(rest) = base.strip_prefix("INT") {
+        (false, rest)
+    } else {
+        return false;
+    };
+    let width = kind
+        .strip_prefix("_LEAST")
+        .or_else(|| kind.strip_prefix("_FAST"))
+        .unwrap_or(kind);
+    (width == "MAX" || width == "PTR" || ["8", "16", "32", "64"].contains(&width))
+        && !(unsigned && suffix == "MIN")
+}
+fn constant_name(s: &str) -> Result<String, String> {
+    if !identifier(s) {
+        return Err(format!("unsupported identifier {s:?}"));
+    }
+    let result =
+        crate::template::native_cpp::cpp_rule_name(&BTreeMap::new(), "constant", s, false)?;
+    if !identifier(&result) || reserved(&result) || constant_macro(&result) {
+        return Err(format!("unsupported constant name {result:?}"));
+    }
+    Ok(result)
+}
+fn constant_literal(d: &Decl) -> Result<(), String> {
+    let t = d.ty.as_ref().ok_or("missing constant type")?;
+    ty(t, false)?;
+    let l = d.literal.as_ref().ok_or("missing constant literal")?;
+    if !l.children.is_empty() || l.name.is_some() {
+        return Err("unsupported constant literal".into());
+    }
+    if t.name == "Boolean" {
+        return if l.kind == "boolean" && ["true", "false"].contains(&l.raw.as_str()) {
+            Ok(())
+        } else {
+            Err("invalid Boolean constant".into())
+        };
+    }
+    if l.kind != "number" {
+        return Err("unsupported constant literal".into());
+    }
+    let raw: String = l.raw.chars().filter(|c| !c.is_whitespace()).collect();
+    let unsigned = raw.trim_start_matches(['+', '-']);
+    let integer_part = unsigned.split(['.', 'e', 'E']).next().unwrap_or("");
+    if integer_part.is_empty() || (integer_part.len() > 1 && integer_part.starts_with('0')) {
+        return Err("unsupported numeric constant spelling".into());
+    }
+    if raw.contains('_') {
+        return Err("numeric separators are unsupported in constants".into());
+    }
+    if ["Float", "Double"].contains(&t.name.as_str()) {
+        if ["NaN", "Infinity", "+Infinity", "-Infinity"].contains(&raw.as_str()) {
+            return Ok(());
+        }
+        // Integer Float literals become invalid C++ (for example 1f).
+        if !raw.contains(['.', 'e', 'E']) {
+            return Err("floating constant requires a decimal point or exponent".into());
+        }
+        let value: f64 = raw.parse().map_err(|_| "invalid floating constant")?;
+        let significand = raw.split(['e', 'E']).next().unwrap_or("");
+        let nonzero = significand.bytes().any(|c| (b'1'..=b'9').contains(&c));
+        if !value.is_finite()
+            || (value == 0.0 && nonzero)
+            || (t.name == "Float"
+                && (!(value as f32).is_finite() || (value as f32 == 0.0 && nonzero)))
+        {
+            return Err("floating constant out of range".into());
+        }
+        return Ok(());
+    }
+    let value: i128 = raw.parse().map_err(|_| "invalid integer constant")?;
+    let (min, max) = match t.name.as_str() {
+        "Byte" => (i8::MIN as i128, i8::MAX as i128),
+        "UByte" => (0, u8::MAX as i128),
+        "Short" => (i16::MIN as i128, i16::MAX as i128),
+        "UShort" => (0, u16::MAX as i128),
+        "Int" => (i32::MIN as i128, i32::MAX as i128),
+        "UInt" => (0, u32::MAX as i128),
+        "Long" => (i64::MIN as i128 + 1, i64::MAX as i128),
+        "ULong" => (0, i64::MAX as i128),
+        _ => return Err("invalid integer constant type".into()),
+    };
+    if value < min || value > max {
+        return Err("integer constant out of range".into());
+    }
+    Ok(())
+}
 fn plain(d: &Decl) -> Result<(), String> {
     if !d.throws_docs.is_empty() {
         return Err("unsupported API documentation".into());
@@ -367,6 +520,25 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(".");
     let duration_package = format!("{runtime_package}.time");
+    let constant_packages: BTreeSet<String> = model
+        .files
+        .iter()
+        .filter(|f| {
+            f.declarations
+                .iter()
+                .any(|d| d.children.iter().any(|c| c.kind == "const"))
+        })
+        .map(|f| {
+            format!(
+                "{base_package}.{}",
+                f.package
+                    .split('.')
+                    .map(|p| p.replace('_', ""))
+                    .collect::<Vec<_>>()
+                    .join(".")
+            )
+        })
+        .collect();
     let mut classes = BTreeSet::new();
     let mut output_paths = BTreeSet::new();
     for file in &model.files {
@@ -431,6 +603,9 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 {
                     return Err("reserved generated class name".into());
                 }
+                if class_name == "JvmField" && constant_packages.contains(&api_package) {
+                    return Err("class name JvmField shadows the Kotlin annotation".into());
+                }
                 // A same-package class takes precedence over the implicit
                 // Kotlin imports used in the unchanged common helpers.
                 if (api_package == runtime_package
@@ -465,7 +640,86 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 }
                 let mut methods = BTreeSet::new();
                 let mut cpp_methods = BTreeSet::new();
+                let mut accessor_names = BTreeSet::new();
+                let mut cpp_accessors = BTreeSet::new();
+                let mut constants = BTreeSet::new();
+                for member in &class.children {
+                    if member.kind == "property" {
+                        plain(member)?;
+                        documentation(member, false)?;
+                        if member.modifiers != ["static"] || member.throws.is_some() {
+                            return Err("only static properties are supported".into());
+                        }
+                        let t = member.ty.as_ref().ok_or("missing property type")?;
+                        ty(t, false)?;
+                        if !identifier(&member.name) {
+                            return Err("unsupported property name".into());
+                        }
+                        if !(member.children.is_empty()
+                            || member.children.len() <= 2
+                                && member.children[0].name == "get"
+                                && (member.children.len() == 1 || member.children[1].name == "set"))
+                        {
+                            return Err("invalid property accessors".into());
+                        }
+                        for a in &member.children {
+                            plain(a)?;
+                            documentation(a, false)?;
+                            if a.kind != "accessor"
+                                || !a.modifiers.is_empty()
+                                || a.ty.is_some()
+                                || !a.params.is_empty()
+                                || !a.children.is_empty()
+                                || a.throws.is_some()
+                            {
+                                return Err("unsupported property accessor".into());
+                            }
+                        }
+                        let has_setter = member.children.is_empty() || member.children.len() == 2;
+                        for setter in [false, true] {
+                            if setter && !has_setter {
+                                continue;
+                            }
+                            let n = kotlin_accessor(&member.name, t.name == "Boolean", setter)?;
+                            if !identifier(&n) || reserved(&n) || !accessor_names.insert(n.clone())
+                            {
+                                return Err(format!("colliding property accessor: {n}"));
+                            }
+                            let cpp = crate::template::native_cpp::cpp_rule_name(
+                                &BTreeMap::new(),
+                                if setter { "setter" } else { "getter" },
+                                &member.name,
+                                t.name == "Boolean" && !setter,
+                            )?;
+                            if !crate::cpp_generation::cpp_identifier(&cpp)
+                                || !cpp_accessors.insert(cpp.clone())
+                            {
+                                return Err(format!("colliding C++ property accessor: {cpp}"));
+                            }
+                        }
+                    } else if member.kind == "const" {
+                        documentation(member, false)?;
+                        if !member.annotations.is_empty()
+                            || member.descriptor.is_some()
+                            || !member.modifiers.is_empty()
+                            || !member.params.is_empty()
+                            || !member.children.is_empty()
+                            || member.throws.is_some()
+                            || !member.throws_docs.is_empty()
+                        {
+                            return Err("unsupported constant".into());
+                        }
+                        constant_literal(member)?;
+                        let n = constant_name(&member.name)?;
+                        if n == class_name || !constants.insert(n.clone()) {
+                            return Err(format!("colliding constant: {n}"));
+                        }
+                    }
+                }
                 for method in &class.children {
+                    if method.kind == "property" || method.kind == "const" {
+                        continue;
+                    }
                     plain(method)?;
                     documentation(method, true)?;
                     if method.kind != "fun"
@@ -492,13 +746,21 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     {
                         return Err(format!("reserved function name: {method_name}"));
                     }
+                    if accessor_names.contains(&method_name) || constants.contains(&method_name) {
+                        return Err(format!(
+                            "function name collides with property or constant: {method_name}"
+                        ));
+                    }
                     let cpp_method = crate::template::native_cpp::cpp_rule_name(
                         &BTreeMap::new(),
                         "method",
                         &method.name,
                         false,
                     )?;
-                    if !crate::cpp_generation::cpp_identifier(&cpp_method) {
+                    if cpp_accessors.contains(&cpp_method)
+                        || constants.contains(&cpp_method)
+                        || !crate::cpp_generation::cpp_identifier(&cpp_method)
+                    {
                         return Err(format!(
                             "reserved or colliding C++ function name: {cpp_method}"
                         ));
@@ -554,6 +816,12 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         return Err(format!("colliding C++ function signature: {cpp_method}"));
                     }
                 }
+                if constants
+                    .iter()
+                    .any(|n| accessor_names.contains(n) || cpp_accessors.contains(n))
+                {
+                    return Err("constant name collides with property accessor".into());
+                }
                 Ok(())
             };
             check().map_err(|e| {
@@ -597,6 +865,11 @@ pub fn generate(
     // These derived getters have fixed values after the A1 inheritance and
     // constructor guard. Keep the adapter's canonical node identities.
     for node in graph.nodes.values_mut() {
+        if node.class.ends_with(".LimeConstant") {
+            // KotlinDocComment also serves property accessors; a constant has
+            // no enclosing property in the JVM model.
+            node.properties.insert("property".into(), Value::Null);
+        }
         if node.class.ends_with(".LimeClass") {
             node.properties.insert("parentClass".into(), Value::Null);
             node.properties.insert("parentInterfaces".into(), json!([]));
@@ -884,6 +1157,76 @@ mod tests {
                 check(&source).unwrap_err().contains("collision"),
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn property_accessors_reject_jni_name_sharing() {
+        check("class A { static property ready: Boolean\nstatic property count: Int { get }\nstatic fun get_count_other(): Int }").unwrap();
+        for members in [
+            "static property ready: Boolean\nstatic fun is_ready(value: Int): Int",
+            "static property ready: Boolean\nstatic property Ready: Int",
+            "static property count: Int { get }\nstatic fun get_count(value: Int): Int",
+            "static property class: Int { get }",
+            "const same_name: Int = 1\nconst sameName: Int = 2",
+        ] {
+            let source = format!("class A {{\n{members}\n}}");
+            assert!(check(&source).is_err(), "accepted {source}");
+        }
+        assert!(check("class JvmField {}\nclass A { const x: Int = 1\n}").is_err());
+        check("class JvmField {}\nclass A { static fun f() }").unwrap();
+    }
+
+    #[test]
+    fn constants_reject_macros_visible_in_generated_cpp() {
+        use super::constant_macro;
+        for n in [
+            "INT32_MAX",
+            "INT_FAST16_MIN",
+            "UINT_LEAST64_MAX",
+            "UINTPTR_MAX",
+            "SIZE_MAX",
+            "WCHAR_MIN",
+            "INT8_WIDTH",
+            "JNI_OK",
+            "JNIEXPORT",
+            "NULL",
+        ] {
+            assert!(constant_macro(n), "missed {n}");
+        }
+        for n in [
+            "INT32_C",
+            "UINT8_MIN",
+            "INT128_MAX",
+            "PRIU32",
+            "INT32_MAXIMUM",
+            "COUNT",
+        ] {
+            assert!(!constant_macro(n), "overbroad rejection {n}");
+        }
+        assert!(check("class A {\nconst int32_max: Int = 1\n}").is_err());
+        assert!(check("class A {\nconst jni_ok: Int = 1\n}").is_err());
+        assert!(check("class A {\nconst eof: Int = 1\n}").is_err());
+        check("class A {\nconst int32_maximum: Int = 1\n}").unwrap();
+    }
+
+    #[test]
+    fn primitive_constants_guard_kotlin_and_cpp_literal_ranges() {
+        check("class A { const uint: UInt = 4294967295\nconst ulong: ULong = 9223372036854775807\nconst nan: Float = NaN\nconst inf: Double = -Infinity\nconst n: Float = 1.25\n}").unwrap();
+        for constant in [
+            "const n: ULong = 18446744073709551615",
+            "const n: Long = -9223372036854775808",
+            "const n: UByte = 256",
+            "const n: Double = 01.0",
+            "const n: Double = .5",
+            "const n: Float = 1",
+            "const n: Float = 1e-100",
+            "const n: Int = 1_000",
+            "const n: Boolean = 1",
+            "const n: Float = 1e100",
+        ] {
+            let source = format!("class A {{\n{constant}\n}}");
+            assert!(check(&source).is_err(), "accepted {source}");
         }
     }
 
