@@ -263,6 +263,22 @@ native regressions. Existing Java-test-against-Kotlin and Java-generated-JNI
 compatibility modes are separate eventual integration checks, not evidence
 provided by A1.
 
+### A2c: static scalar properties and constants
+
+Extend the static class API to scalar properties with default or explicit
+getter/setter lists and class constants initialized with primitive literals.
+Use the canonical model's accessor functions and constant values with the
+unchanged Kotlin, JNI and C++ templates. Match accessor names and scalar
+widening, and validate emitted names before generation. Keep the first
+property implementation scoped to public, uncached accessors with default
+naming rules. Validate any additional accepted literal forms against the JVM.
+
+Compare complete generated trees against Gluecodium 14.3.0. Compile Kotlin
+and JNI, execute reads and writes and inspect constants on the host, and link
+both Android architectures. Exercise the generated API under the cached
+Robolectric runtime. Include mixed-input failures for unsupported declarations
+and emitted name collisions.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at

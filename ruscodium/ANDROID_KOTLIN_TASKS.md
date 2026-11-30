@@ -146,6 +146,15 @@ Keep later-stage items open until their broader acceptance gates pass.
 - [x] Compare targeted documentation cases against the live JVM and verify
   that unsupported markup and directives leave output untouched.
 
+## A2c static scalar properties and constants
+
+- [ ] Generate static scalar property accessors and scalar literal constants
+  through the canonical model and original templates.
+- [ ] Validate names and types before writing, including emitted accessor
+  collisions and unsupported property forms.
+- [ ] Compare whole JVM and Rust output trees. Execute the generated API under
+  host JNI and Robolectric, and link both Android target architectures.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with Kotlin/custom/platform names, escaped and duplicate
