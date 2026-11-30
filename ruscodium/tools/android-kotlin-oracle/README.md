@@ -49,11 +49,11 @@ Hamcrest from the same directory by default. Supply standalone jars with
 `--junit-jar` and `--hamcrest-jar` when needed.
 
 After running the upstream Robolectric suite once, use its cached dependencies
-to run the original 37 scalar tests and the static member consumer against
-both generators under Robolectric. The oracle compiles the original scalar
-tests and application with a temporary `BuildConfig` pointing at each host
-library. From the repository root, set `FUNCTIONAL_MAVEN_LOCAL` to the Maven
-local repository used for the upstream run and `ROBOLECTRIC_SDK_JARS` to a
+to run the original 37 scalar tests, static member consumer and renamed-binding
+consumer against both generators under Robolectric. The oracle compiles the
+original scalar tests and application with a temporary `BuildConfig` pointing
+at each host library. From the repository root, set `FUNCTIONAL_MAVEN_LOCAL`
+to the Maven local repository used for the upstream run and `ROBOLECTRIC_SDK_JARS` to a
 directory containing the cached `android-all-instrumented-*.jar` files.
 
 ```sh
@@ -85,5 +85,6 @@ during generation, before writing any output. The optional JSON evidence
 records tool versions, output hashes, source identities and commands.
 The checked-in evidence covers the [initial scalar release](results/a1-evidence.json),
 [static overloads](results/a2a-evidence.json),
-[scalar documentation and functional tests](results/a2b-evidence.json), and
-[static members and offline Robolectric](results/a2c-evidence.json).
+[scalar documentation and functional tests](results/a2b-evidence.json),
+[static members and offline Robolectric](results/a2c-evidence.json), and
+[explicit Kotlin names](results/a2d-evidence.json).

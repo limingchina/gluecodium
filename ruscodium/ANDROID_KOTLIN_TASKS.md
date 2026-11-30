@@ -159,18 +159,20 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A2d explicit Kotlin names
 
-- [ ] Apply name-only Kotlin annotations to supported declarations and
+- [x] Apply name-only Kotlin annotations to supported declarations and
   accessors through the canonical model and original templates.
-- [ ] Validate emitted names, overload signatures, JNI symbols and file paths
+- [x] Validate emitted names, overload signatures, JNI symbols and file paths
   before writing. Verify that C++ names retain their LIME derivation.
-- [ ] Compare complete output trees with the live JVM, execute the renamed API
+- [x] Compare complete output trees with the live JVM, execute the renamed API
   through host JNI and offline Robolectric, and link both Android ABIs.
+- [x] Complete independent Sol 6.1 xhigh review and run the retained C++
+  comparisons on the committed implementation.
 
 ## Deferred Android/Kotlin parity
 
-- [ ] Complete A2 with Kotlin/custom/platform names, escaped and duplicate
-  names, Markdown and platform documentation, structured property descriptions,
-  and broader property and constant forms.
+- [ ] Complete A2 with custom Kotlin name rules, escaped identifiers, duplicate
+  type disambiguation, Markdown and platform documentation, structured
+  property descriptions, and broader property and constant forms.
 - [ ] A3: String/blob, nullable/boxed values, aliases, enums, structs/defaults/
   field constructors, collections, Date/Duration/Locale and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
@@ -273,3 +275,20 @@ Keep later-stage items open until their broader acceptance gates pass.
   All 318 templates and 41 render fixtures matched. Both C++ generation routes
   matched 1,878 smoke files and 1,160 functional files, with the two expected
   strict validation failures preserved.
+- A2d release checks on clean `2349c4775` matched all 875 files across 14
+  live JVM comparisons. The naming fixture covered both annotation forms,
+  Kotlin and JNI file renames, overloaded and non-overloaded JNI symbols,
+  renamed parameter documentation, and default and custom output options.
+  Changing only the Kotlin names preserved the C++ files byte for byte.
+  Seventy-five rejected inputs left both output trees intact.
+  [A2d release evidence](tools/android-kotlin-oracle/results/a2d-evidence.json)
+- Both generators passed 39 tests under offline Robolectric, including the
+  37 original scalar tests and the static-member and renamed-binding tests.
+  The renamed Rust-generated libraries linked under NDK r24 at API 24 for
+  `arm64-v8a` and `x86_64` with the expected JNI exports.
+- Independent review identified accessor/disposer, JNI local name, runtime
+  shadowing and class/package collisions. The guards were verified against
+  generated JNI and Kotlin builds. Formatting, all-target Clippy, 172 Rust
+  tests and 53 Python tests passed. All 318 templates and 41 render fixtures
+  matched. Both C++ routes preserved 1,878 smoke and 1,160 functional outputs
+  and the two expected strict-validation failures.
