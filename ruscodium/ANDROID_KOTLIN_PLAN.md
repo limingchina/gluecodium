@@ -295,6 +295,20 @@ escaping. Exercise the renamed API through host JNI and offline Robolectric
 and link both Android ABIs. Keep escaped identifiers, name-rule files and
 Kotlin attributes beyond naming as later work.
 
+### A2e: Kotlin naming-rule files
+
+Add `--kotlin-name-rules FILE` to `compile-android-kotlin`. Read the upstream
+Java properties format and apply the supplied rules over Kotlin defaults.
+Reuse the name formatter for the admitted scalar declarations and their
+accessors. Explicit Kotlin names take precedence. C++ naming continues to
+follow its own rules.
+
+Use effective names consistently for validation, Kotlin and JNI output paths,
+overload grouping, and JNI locals. Compare complete trees with upstream
+`-kotlinnamerules`, using the project's existing Kotlin rules file and a case
+with rule mutations and explicit aliases. Compile and call the renamed API
+through host JNI and offline Robolectric, and link both Android ABIs.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at

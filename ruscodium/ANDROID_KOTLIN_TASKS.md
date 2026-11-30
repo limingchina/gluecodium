@@ -168,6 +168,15 @@ Keep later-stage items open until their broader acceptance gates pass.
 - [x] Complete independent Sol 6.1 xhigh review and run the retained C++
   comparisons on the committed implementation.
 
+## A2e Kotlin naming-rule files
+
+- [ ] Load a Kotlin properties file and apply its formats, prefixes and
+  suffixes to supported declarations and JNI symbols.
+- [ ] Preserve explicit Kotlin name precedence and validate effective names
+  and path collisions before writing output.
+- [ ] Compare full JVM and Rust trees and run the renamed API through host
+  JNI, offline Robolectric and both Android ABI link checks.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with custom Kotlin name rules, escaped identifiers, duplicate
