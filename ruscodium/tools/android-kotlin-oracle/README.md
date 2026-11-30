@@ -11,7 +11,7 @@ Two further comparisons cover repeated inputs with a renamed overload and a
 class in the same package as `NativeBase`.
 
 The documentation cases compare plain class, method, parameter and return
-descriptions, then change the prose and compare again. The scalar functional
+descriptions with changes to the prose and line endings. The scalar functional
 case generates the three original upstream integer, Boolean and floating-point
 LIME files together and links them with their original handwritten C++.
 It runs 37 upstream assertions against each generator through host JNI with
@@ -53,5 +53,6 @@ compiler checks the conflicting `Short` signatures emitted by the JVM
 generator for a `UByte`/`Short` overload pair. RusCodium rejects the pair
 during generation, before writing any output. The optional JSON evidence
 records tool versions, output hashes, source identities and commands.
-The checked-in evidence covers the [initial scalar release](results/a1-evidence.json)
-and the [static overload release](results/a2a-evidence.json).
+The checked-in evidence covers the [initial scalar release](results/a1-evidence.json),
+[static overloads](results/a2a-evidence.json) and
+[scalar documentation and functional tests](results/a2b-evidence.json).

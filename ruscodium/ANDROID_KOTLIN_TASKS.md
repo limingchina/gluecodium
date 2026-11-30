@@ -138,19 +138,19 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A2b scalar API documentation and functional tests
 
-- [ ] Render plain scalar API prose and structured parameter and return
+- [x] Render plain scalar API prose and structured parameter and return
   prose from native LIME comment data using the original templates.
-- [ ] Compare complete output for the upstream static integer, Boolean and
+- [x] Compare complete output for the upstream static integer, Boolean and
   floating-point sources. Run the scalar assertions through host JNI and
   link the library for both Android ABIs.
-- [ ] Compare targeted documentation cases against the live JVM and verify
+- [x] Compare targeted documentation cases against the live JVM and verify
   that unsupported markup and directives leave output untouched.
 
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with Kotlin/custom/platform names, escaped and duplicate
-  names, documentation, static properties and constants. Exercise the
-  existing static primitive functional sources and tests.
+  names, Markdown and platform documentation, static properties and constants.
+  Run the upstream scalar tests under Robolectric as well as the host harness.
 - [ ] A3: String/blob, nullable/boxed values, aliases, enums, structs/defaults/
   field constructors, collections, Date/Duration/Locale and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
@@ -220,3 +220,19 @@ Keep later-stage items open until their broader acceptance gates pass.
   All 318 installed templates and 41 render fixtures matched. Both C++
   routes matched 1,878 files across 47 smoke cases, preserved the two strict
   validation failures, and matched 1,160 files across 19 functional cases.
+- A2b release checks on clean `42191bd29` matched all 485 output files
+  against Gluecodium 14.3.0 across eight cases. Coverage includes prose edits,
+  LF and CRLF input, and 40 rejections that preserved both output trees.
+  The 72-file upstream scalar case passed 37 host JUnit tests against each
+  generator through JNI. The harness changes the test setup in temporary
+  copies and retains the original LIME, handwritten C++ and Kotlin test
+  bodies. The Rust-generated Android libraries linked for `arm64-v8a` and
+  `x86_64` at API 24. The full Gradle/Robolectric project could not resolve
+  the published Gluecodium plugin and Android Gradle dependencies offline.
+  [A2b release evidence](tools/android-kotlin-oracle/results/a2b-evidence.json)
+- Independent Sol 6.1 xhigh review found two guard gaps involving empty
+  structured headers and Unicode whitespace. Both have regression coverage.
+  Formatting, all-target Clippy, 168 Rust tests and 53 Python tests passed.
+  All 318 templates and 41 render fixtures matched. Both C++ generation routes
+  matched 1,878 smoke and 1,160 functional files. The C++ matrix retained
+  both expected strict-validation failures.
