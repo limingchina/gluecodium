@@ -312,6 +312,14 @@ fn commonmark_view(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 pub(crate) fn selected(graph: &Graph, value: &Value) -> Result<Option<String>, String> {
+    selected_for(graph, value, "Cpp")
+}
+
+pub(crate) fn selected_for(
+    graph: &Graph,
+    value: &Value,
+    platform: &str,
+) -> Result<Option<String>, String> {
     let Some(raw) = &graph.raw_comments else {
         return Ok(None);
     };
@@ -321,6 +329,7 @@ pub(crate) fn selected(graph: &Graph, value: &Value) -> Result<Option<String>, S
         graph: &Graph,
         raw: &RawComments,
         depth: usize,
+        platform: &str,
         memo: &mut BTreeMap<String, String>,
     ) -> Result<String, String> {
         if depth >= DEPTH {
@@ -340,8 +349,8 @@ pub(crate) fn selected(graph: &Graph, value: &Value) -> Result<Option<String>, S
                     .get(text)
                     .and_then(reference)
                     .ok_or("missing comment placeholder")?;
-                expand(target, graph, raw, depth + 1, memo)?
-            } else if tag.is_empty() || tag == "Cpp" {
+                expand(target, graph, raw, depth + 1, platform, memo)?
+            } else if tag.is_empty() || tag == platform {
                 text.clone()
             } else {
                 continue;
@@ -355,7 +364,7 @@ pub(crate) fn selected(graph: &Graph, value: &Value) -> Result<Option<String>, S
         memo.insert(id.to_owned(), result.clone());
         Ok(result)
     }
-    expand(id, graph, raw, 0, &mut BTreeMap::new()).map(Some)
+    expand(id, graph, raw, 0, platform, &mut BTreeMap::new()).map(Some)
 }
 
 /// An unresolved documentation reference encountered while rendering.

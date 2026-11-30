@@ -6,20 +6,20 @@
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Comment {
+pub(crate) struct Comment {
     pub sections: Vec<(String, String)>,
     pub is_excluded: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct ParsedDocumentation {
+pub(crate) struct ParsedDocumentation {
     pub description: Comment,
     pub blocks: BTreeMap<(String, String), Comment>,
 }
 
 /// Parse retained lexer tokens, applying the upstream loader's `trimIndent`
 /// and per-line trailing whitespace removal before parsing Limedoc.
-pub(super) fn parse_documentation(docs: &[String]) -> Result<ParsedDocumentation, String> {
+pub(crate) fn parse_documentation(docs: &[String]) -> Result<ParsedDocumentation, String> {
     let mut lines = Vec::new();
     for doc in docs {
         let text = if let Some(line) = doc.strip_prefix("//") {
@@ -59,7 +59,7 @@ pub(super) fn parse_documentation(docs: &[String]) -> Result<ParsedDocumentation
 }
 
 /// Parse normalized comment text or a documentation placeholder.
-pub(super) fn parse_text(normalized: &str) -> Result<ParsedDocumentation, String> {
+pub(crate) fn parse_text(normalized: &str) -> Result<ParsedDocumentation, String> {
     let mut result = ParsedDocumentation::default();
     let mut current: Option<(String, String)> = None;
     let mut content = String::new();

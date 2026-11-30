@@ -88,6 +88,13 @@ Kotlin/JVM parameter descriptors after widening unsigned types. For example,
 implementations when building the JNI library. An optional `--options` JSON
 file configures the Kotlin packages, C++ namespaces and copyright text.
 
+Plain API prose is supported on classes and static functions, including
+parameter and return descriptions. Start structured descriptions on the same
+line as `@param[name]` or `@return`, or attach prose directly to the
+parameter or return.
+The documentation guard rejects Markdown formatting, links and platform
+directives.
+
 ```json
 {
   "schema": "gluecodium.android-kotlin.options",

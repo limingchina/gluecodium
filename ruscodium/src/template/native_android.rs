@@ -185,7 +185,17 @@ impl Resolver {
         }
         let kind = class(g, v)?;
         match kind {
-            "LimeComment" => Ok(String::new()),
+            "LimeComment" => {
+                let text = super::native_comments::selected_for(g, v, "Kotlin")?
+                    .ok_or("missing raw Kotlin comment")?;
+                // The source guard admits plain paragraphs only. Flexmark's
+                // formatter removes paragraph continuation indentation.
+                Ok(text
+                    .lines()
+                    .map(str::trim_start)
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
             "LimeReturnType" => self.default_name(g, &get(g, v, "typeRef")?),
             "LimeBasicTypeRef"
             | "LimeDirectTypeRef"
@@ -265,8 +275,8 @@ impl Resolver {
                 .ok_or("invalid functions")?
                 .is_empty()),
             "isOverloaded" => self.is_overloaded(g, v),
-            "hasAnyComment"
-            | "isInternal"
+            "hasAnyComment" => self.has_comment(g, v),
+            "isInternal"
             | "hasFactoryOnlyCompanion"
             | "hasStaticProperties"
             | "isExceptionSameForCtorAndHookFun"
@@ -277,6 +287,33 @@ impl Resolver {
             | "hasTypeRepository" => Ok(false),
             _ => Err(format!("unsupported Android/Kotlin predicate {name}")),
         }
+    }
+    fn has_comment(&self, g: &Graph, v: &Value) -> Result<bool, String> {
+        let kind = class(g, v)?;
+        if !matches!(kind, "LimeClass" | "LimeFunction") {
+            return Ok(false);
+        }
+        let nonempty = |comment: &Value| -> Result<bool, String> {
+            Ok(!super::native_comments::selected_for(g, comment, "Kotlin")?
+                .ok_or("missing raw Kotlin comment")?
+                .is_empty())
+        };
+        if nonempty(&get(g, v, "comment")?)? {
+            return Ok(true);
+        }
+        if kind == "LimeFunction" {
+            let ret = get(g, v, "returnType")?;
+            if nonempty(&get(g, &ret, "comment")?)? {
+                return Ok(true);
+            }
+            let parameters = get(g, v, "parameters")?;
+            for parameter in parameters.as_array().ok_or("invalid parameters")? {
+                if nonempty(&get(g, parameter, "comment")?)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
     pub(crate) fn require_predicate(&self, name: &str) -> Result<(), String> {
         match name {

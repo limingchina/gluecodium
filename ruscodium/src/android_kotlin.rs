@@ -176,7 +176,7 @@ fn ty(t: &TypeRef, allow_void: bool) -> Result<(), String> {
     Ok(())
 }
 fn plain(d: &Decl) -> Result<(), String> {
-    if !d.docs.is_empty() || !d.return_docs.is_empty() || !d.throws_docs.is_empty() {
+    if !d.throws_docs.is_empty() {
         return Err("unsupported API documentation".into());
     }
     if !d.annotations.is_empty() || d.descriptor.is_some() {
@@ -184,6 +184,144 @@ fn plain(d: &Decl) -> Result<(), String> {
     }
     if d.value.is_some() || d.literal.is_some() {
         return Err("unsupported default value".into());
+    }
+    Ok(())
+}
+// Inspect source as well as parsed blocks: the adapter discards unknown and
+// repeated blocks, so its graph alone cannot establish that no docs were lost.
+fn documentation(d: &Decl, method: bool) -> Result<(), String> {
+    use crate::cpp_adapter::docs::parse_documentation;
+    fn inspect(
+        docs: &[String],
+        allow_blocks: bool,
+        parameters: &[Decl],
+        allow_return: bool,
+    ) -> Result<(), String> {
+        let mut seen = BTreeSet::new();
+        for token in docs {
+            let body = if let Some(s) = token.strip_prefix("//") {
+                s
+            } else if let Some(s) = token.strip_prefix("/*").and_then(|s| s.strip_suffix("*/")) {
+                s
+            } else {
+                return Err("invalid API documentation".into());
+            };
+            if body.contains("/*") || body.contains("*/") {
+                return Err("unsafe API documentation delimiter".into());
+            }
+            let mut chars = body.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '\r' && chars.peek() == Some(&'\n') {
+                    continue;
+                }
+                if (c.is_whitespace() && !matches!(c, ' ' | '\n')) || (c.is_control() && c != '\n')
+                {
+                    return Err("unsupported API documentation whitespace".into());
+                }
+            }
+            for line in body.lines() {
+                let line = line.trim_start();
+                if line.starts_with('@') {
+                    let header = line.split_whitespace().next().unwrap_or("");
+                    let is_param = header
+                        .strip_prefix("@param[")
+                        .and_then(|s| s.strip_suffix(']'))
+                        .is_some_and(|n| parameters.iter().any(|p| p.name == n));
+                    if !allow_blocks
+                        || !(is_param || (header == "@return" && allow_return))
+                        || !seen.insert(header.to_owned())
+                        || line[header.len()..].trim().is_empty()
+                    {
+                        return Err("unsupported or duplicate API documentation block".into());
+                    }
+                    if line[header.len()..].contains('@') {
+                        return Err("unsupported API documentation directive".into());
+                    }
+                } else if line.contains('@') {
+                    return Err("unsupported API documentation directive".into());
+                }
+            }
+        }
+        let parsed = parse_documentation(docs)?;
+        if parsed.blocks.values().any(|comment| {
+            comment
+                .sections
+                .iter()
+                .all(|(_, text)| text.trim().is_empty())
+        }) {
+            return Err("empty API documentation block".into());
+        }
+        for comment in std::iter::once(&parsed.description).chain(parsed.blocks.values()) {
+            if comment.is_excluded {
+                return Err("unsupported API documentation directive".into());
+            }
+            for (tag, text) in &comment.sections {
+                if !tag.is_empty()
+                    || text.chars().any(|c| {
+                        matches!(
+                            c,
+                            '*' | '_'
+                                | '['
+                                | ']'
+                                | '<'
+                                | '>'
+                                | '`'
+                                | '\\'
+                                | '{'
+                                | '}'
+                                | '#'
+                                | '~'
+                                | '|'
+                                | '&'
+                        ) || (c.is_control() && c != '\n')
+                            || (c.is_whitespace() && !matches!(c, ' ' | '\n'))
+                    })
+                {
+                    return Err("unsupported API documentation markup".into());
+                }
+                let mut empty = false;
+                for line in text.trim().lines() {
+                    let indent = line.bytes().take_while(|b| *b == b' ').count();
+                    let line = &line[indent..];
+                    if line.is_empty() {
+                        if empty {
+                            return Err("unsupported API documentation spacing".into());
+                        }
+                        empty = true;
+                    } else {
+                        if indent >= 4
+                            || line.starts_with(char::is_whitespace)
+                            || line.starts_with(['-', '+', '='])
+                        {
+                            return Err(
+                                "unsupported API documentation markup or indentation".into()
+                            );
+                        }
+                        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+                        if digits > 0
+                            && matches!(line.as_bytes().get(digits), Some(b'.' | b')'))
+                            && line
+                                .as_bytes()
+                                .get(digits + 1)
+                                .is_none_or(u8::is_ascii_whitespace)
+                        {
+                            return Err("unsupported API documentation list".into());
+                        }
+                        empty = false;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    let nonvoid = d.ty.as_ref().is_some_and(|t| t.name != "Void");
+    inspect(&d.docs, method, &d.params, nonvoid)?;
+    inspect(&d.return_docs, false, &[], false)?;
+    if !method && !d.return_docs.is_empty() {
+        return Err("unsupported API documentation".into());
+    }
+    if method && !nonvoid && !d.return_docs.is_empty() {
+        return Err("unsupported void return documentation".into());
     }
     Ok(())
 }
@@ -261,6 +399,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
         for class in &file.declarations {
             let mut check = || -> Result<(), String> {
                 plain(class)?;
+                documentation(class, false)?;
                 if class.kind != "class" || !class.modifiers.is_empty() || !class.parents.is_empty()
                 {
                     return Err("only final top-level classes are supported".into());
@@ -328,6 +467,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 let mut cpp_methods = BTreeSet::new();
                 for method in &class.children {
                     plain(method)?;
+                    documentation(method, true)?;
                     if method.kind != "fun"
                         || method.modifiers != ["static"]
                         || method.throws.is_some()
@@ -372,6 +512,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     let mut cpp_signature = Vec::new();
                     for param in &method.params {
                         plain(param)?;
+                        documentation(param, false)?;
                         let param_name = name(&param.name, false)?;
                         if ["nativeHandle", "tag", "_jenv", "_jinstance", "_result"]
                             .contains(&param_name.as_str())
@@ -461,6 +602,9 @@ pub fn generate(
             node.properties.insert("parentInterfaces".into(), json!([]));
             node.properties.insert("constructors".into(), json!([]));
             node.properties.insert("isNarrow".into(), json!(false));
+            // KotlinDocComment also serves property accessors. Classes have
+            // no enclosing property, which is absent in the JVM model.
+            node.properties.insert("property".into(), Value::Null);
         }
     }
     let returns: Vec<_> = graph
@@ -741,5 +885,31 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn plain_documentation_checks_source_before_adapter_drops_blocks() {
+        check("// Class prose.\nclass A {\n// Method prose.\n// @param[value] Input.\n//   Continued.\n// @return Result.\nstatic fun test(value: Int): Int\n}").unwrap();
+        check("/* First line.\r\nSecond line. */\nclass A {}").unwrap();
+        for doc in [
+            "// **bold**",
+            "// See [reference].",
+            "// {@Kotlin target}",
+            "// unsafe */ delimiter",
+            "// Text.\u{85}",
+            "/* Text.\rLost. */",
+            "// @param[missing] Lost.",
+            "// @return First.\n// @return Second.",
+            "// @param[value]\n// @return Result.",
+            "// @return\n// Result.",
+            "// @throws Lost.",
+            "// First.\n// 1.\n// Second.",
+            "// First.\n//     code",
+        ] {
+            let source = format!("class A {{\n{doc}\nstatic fun test(value: Int): Int\n}}");
+            assert!(check(&source).is_err(), "accepted {doc:?}");
+        }
+        assert!(check("// @return Lost.\nclass A {}").is_err());
+        assert!(check("class A {\n// @return Lost.\nstatic fun test()\n}").is_err());
     }
 }

@@ -10,6 +10,14 @@ mapping, overloads with a shared Kotlin name and overloaded `Void` calls.
 Two further comparisons cover repeated inputs with a renamed overload and a
 class in the same package as `NativeBase`.
 
+The documentation cases compare plain class, method, parameter and return
+descriptions, then change the prose and compare again. The scalar functional
+case generates the three original upstream integer, Boolean and floating-point
+LIME files together and links them with their original handwritten C++.
+It runs 37 upstream assertions against each generator through host JNI with
+JUnit. The harness removes the Robolectric imports and runner annotations from
+temporary copies, preserves the test bodies, and loads the library directly.
+
 Run from the repository root on Linux x86-64 with Rust, Python 3, Java 17, a
 host C++17 compiler, Android SDK API 31 and Android NDK 24.0.8215888. Build the
 JVM distribution with `./gradlew :gluecodium:installDist`. Pass the directory
@@ -28,7 +36,9 @@ Pass `--help` for the equivalent command options and custom JVM distribution
 or Rust binary locations. In the provisioned workspace, source
 `/workspace/.android-env/activate` and `/workspace/.ruscodium-env/activate`.
 The cached compiler libraries are in the Gradle 8.9 distribution under
-`/workspace/.gluecodium-env/gradle/wrapper/dists`.
+`/workspace/.gluecodium-env/gradle/wrapper/dists`. The check uses JUnit 4 and
+Hamcrest from the same directory by default. Supply standalone jars with
+`--junit-jar` and `--hamcrest-jar` when needed.
 
 The check requires every packaged JVM template to match the source template.
 It compiles all generated Kotlin and C++/JNI translation units, compares JVM
