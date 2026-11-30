@@ -21,6 +21,7 @@ ARCHITECTURES = {
     'aarch64-linux-android24': 'AArch64',
     'x86_64-linux-android24': 'Advanced Micro Devices X86-64',
 }
+OVERLOAD_SUFFIXES = ('', 'B', 'S', 'I', 'J', 'F', 'D', 'JZ', 'ZJ')
 DEFAULT_OPTIONS = {'schema': 'gluecodium.android-kotlin.options', 'version': 1}
 CUSTOM_OPTIONS = {
     **DEFAULT_OPTIONS,
@@ -121,6 +122,10 @@ class Oracle:
             compare(f'{folder.name} {kind}', files[kind], manifest(actual))
         return files, jvm, native
 
+    def compile_kotlin(self, classes, sources, **kwargs):
+        return self.run(*self.kotlinc, '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath',
+                        f'{self.stdlib}:{self.android_jar}', '-d', classes, *sources, **kwargs)
+
     def build_consumer(self, output, main, common, kotlin_name, cpp_name, pair_name, pair_type, android):
         output.mkdir()
         kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
@@ -133,8 +138,7 @@ class Oracle:
             .replace('com.example.sample.binding.ScalarProbe', kotlin_name)
             .replace('Api.combine(', f'Api.{pair_name}('), encoding='utf-8')
         classes = output / 'classes'
-        self.run(*self.kotlinc, '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath',
-                 f'{self.stdlib}:{self.android_jar}', '-d', classes, *kotlin, kotlin_consumer)
+        self.compile_kotlin(classes, [*kotlin, kotlin_consumer])
         descriptors = self.run(self.javap, '-classpath', classes, '-s', kotlin_name)
         cpp_pair_name = {'combine': 'combine', 'mergePair': 'merge_pair'}[pair_name]
         flags = ['-std=c++17', '-shared', '-fPIC', '-pthread', '-Wl,--no-undefined',
@@ -158,7 +162,9 @@ class Oracle:
                 elf_header = self.run(self.ndk_bin / 'llvm-readelf', '-h', library)
                 symbols = set(self.run(self.ndk_bin / 'llvm-nm', '-D', '--defined-only', library).split())
                 prefix = f'Java_{kotlin_name.replace(".", "_")}_'
-                if architecture not in elf_header or 'JNI_OnLoad' not in symbols or prefix + 'store' not in symbols:
+                required_symbols = {'JNI_OnLoad', prefix + 'retrieve', prefix + 'store__J', prefix + 'store__Z',
+                                    *(prefix + 'dispatchProbe__' + suffix for suffix in OVERLOAD_SUFFIXES)}
+                if architecture not in elf_header or not required_symbols <= symbols:
                     raise ValueError(f'wrong Android architecture or missing generated JNI exports in {library}')
                 android_results[target] = {'architecture': architecture, 'sha256': digest(library.read_bytes())}
         return {'kotlin_and_cpp_inputs': [str(p) for p in [*kotlin, *implementation]],
@@ -194,8 +200,9 @@ class Oracle:
         folder = self.work / 'multiple'
         folder.mkdir()
         first, second = folder / 'ScalarProbe.lime', folder / 'Marker.lime'
-        first.write_text(original, encoding='utf-8')
-        second.write_text('package sample.other\nclass Marker { static fun enabled(): Boolean }\n', encoding='utf-8')
+        first.write_text(original.replace('dispatch_probe(value: Double)', 'moved_dispatch(value: Double)'),
+                         encoding='utf-8')
+        second.write_text('package sample.other\nclass Marker { static fun dispatchProbe(): Boolean }\n', encoding='utf-8')
         files, _, _ = self.compare_generation(folder, [first, second], DEFAULT_OPTIONS)
         if 'android-kotlin/com/example/sample/other/Marker.kt' not in files['MAIN']:
             raise ValueError('the second input produced no Kotlin API')
@@ -211,6 +218,23 @@ class Oracle:
         files, _, _ = self.compare_generation(folder, [source], options)
         print('class and NativeBase in the same package: all files match', flush=True)
         return {'inputs': manifest_inputs(folder), 'outputs': files}
+
+    def widened_reference_collision(self):
+        folder = self.work / 'widened-reference-collision'
+        folder.mkdir()
+        source = folder / 'WidenedCollision.lime'
+        source.write_text(
+            'package sample.rejected\n'
+            'class WidenedCollision {\n'
+            '    static fun test(value: UByte): Int\n'
+            '    static fun test(value: Short): Int\n'
+            '}\n', encoding='utf-8')
+        main, common = folder / 'jvm-main', folder / 'jvm-common'
+        self.reference([source], main, common, DEFAULT_OPTIONS)
+        kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
+        diagnostic = self.compile_kotlin(folder / 'classes', kotlin, failure='conflicting overloads').strip()
+        print('reference Kotlin compiler confirms the widened Short overload collision', flush=True)
+        return {'input_sha256': digest(source.read_bytes()), 'compiler_diagnostic': diagnostic}
 
     def negatives(self, original):
         folder = self.work / 'negative'
@@ -230,7 +254,13 @@ class Oracle:
             'non-class root': ('enum Rejected { RED }', 'class|enum'),
             'annotation': ('@Kotlin(Skip)\nclass Rejected { static fun test(): Int }', 'annotat|attribute|plain'),
             'API documentation': ('// Doc.\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
-            'overloads': ('class Rejected { static fun test(v: Int): Int static fun test(v: Double): Double }', 'overload|duplicate|colli'),
+            'return-only overload': ('class Rejected { static fun test(v: Int): Int static fun test(v: Int): Double }', 'overload|duplicate|colli'),
+            'widened Short overload': ('class Rejected { static fun test(v: Short): Int static fun test(v: UByte): Int }', 'overload|colli'),
+            'widened Int overload': ('class Rejected { static fun test(v: UShort): Int static fun test(v: Int): Int }', 'overload|colli'),
+            'widened Long overload': ('class Rejected { static fun test(v: UInt): Int static fun test(v: Long): Int }', 'overload|colli'),
+            'widened unsigned Long overload': ('class Rejected { static fun test(v: UInt): Int static fun test(v: ULong): Int }', 'overload|colli'),
+            'widened signed and unsigned Long overload': ('class Rejected { static fun test(v: Long): Int static fun test(v: ULong): Int }', 'overload|colli'),
+            'widened normalized overload': ('class Rejected { static fun test_value(v: Long): Int static fun testValue(v: ULong): Int }', 'overload|colli'),
             'Kotlin keyword': ('class Rejected { static fun when(): Int }', 'identif|name|keyword|reserved'),
             'Kotlin reserved keyword': ('class Rejected { static fun typeof(): Int }', 'identif|name|keyword|reserved'),
             'C++ keyword method': ('class Rejected { static fun constexpr(): Int }', 'identif|name|keyword|reserved'),
@@ -332,6 +362,7 @@ def main(args, work):
                                   ['outer', 'api', 'alternate', 'binding', 'AltProbe'], 'mergePair', 'int64_t'),
         'multiple': oracle.repeated_inputs(original),
         'same_native_base_package': oracle.same_native_base_package(original),
+        'widened_reference_collision': oracle.widened_reference_collision(),
         'negative': oracle.negatives(original),
         'commands': oracle.commands,
     }

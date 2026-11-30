@@ -157,11 +157,13 @@ impl PreparedRenderer {
         &mut self,
         target: native_android::Target,
         base_package: Vec<String>,
-    ) {
-        self.native_android = Some(native_android::Resolver {
+    ) -> Result<(), String> {
+        self.native_android = Some(native_android::Resolver::new(
+            &self.graph,
             target,
             base_package,
-        });
+        )?);
+        Ok(())
     }
     pub(crate) fn render(&mut self, name: &str, data: Value) -> Result<String, String> {
         self.graph.validate(&data)?;

@@ -81,10 +81,12 @@ Use `--input` repeatedly for several LIME inputs. With `--common-output`
 omitted, both source sets go to `--output`. The command renders the original
 Mustache templates and runs without a JVM or the Android SDK.
 
-The first increment supports top-level final classes with non-overloaded static
-functions over non-null primitive scalars and `Void` returns. Supply the C++
-method implementations when building the JNI library. An optional `--options`
-JSON file configures the Kotlin packages, C++ namespaces and copyright text.
+The command supports top-level final classes with static functions over
+non-null primitive scalars and `Void` returns. Overloads must have distinct
+Kotlin/JVM parameter descriptors after widening unsigned types. For example,
+`UByte` and `Short` both map to Kotlin `Short`. Supply the C++ method
+implementations when building the JNI library. An optional `--options` JSON
+file configures the Kotlin packages, C++ namespaces and copyright text.
 
 ```json
 {

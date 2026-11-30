@@ -4,7 +4,7 @@ use super::{
     Graph,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Target {
@@ -14,6 +14,7 @@ pub(crate) enum Target {
 pub(crate) struct Resolver {
     pub target: Target,
     pub base_package: Vec<String>,
+    overloaded: BTreeSet<String>,
 }
 fn class<'a>(g: &'a Graph, v: &Value) -> Result<&'a str, String> {
     let id = v
@@ -63,18 +64,115 @@ fn mangle(s: &str) -> String {
         .replace('$', "_00024")
         .replace(['.', '/'], "_")
 }
+// Kotlin widens unsigned LIME primitives. The JNI descriptor is shared by
+// signature validation and rendering so that overloads cannot differ only by
+// types that become the same JVM type.
+fn basic_descriptor(id: &str) -> Result<&'static str, String> {
+    match id {
+        "VOID" => Ok("V"),
+        "INT8" => Ok("B"),
+        "UINT8" | "INT16" => Ok("S"),
+        "UINT16" | "INT32" => Ok("I"),
+        "UINT32" | "INT64" | "UINT64" => Ok("J"),
+        "BOOLEAN" => Ok("Z"),
+        "FLOAT" => Ok("F"),
+        "DOUBLE" => Ok("D"),
+        _ => Err(format!("unsupported Android/Kotlin basic type {id}")),
+    }
+}
+pub(crate) fn lime_descriptor(name: &str) -> Result<&'static str, String> {
+    let id = match name {
+        "Void" => "VOID",
+        "Byte" => "INT8",
+        "UByte" => "UINT8",
+        "Short" => "INT16",
+        "UShort" => "UINT16",
+        "Int" => "INT32",
+        "UInt" => "UINT32",
+        "Long" => "INT64",
+        "ULong" => "UINT64",
+        "Boolean" => "BOOLEAN",
+        "Float" => "FLOAT",
+        "Double" => "DOUBLE",
+        _ => return Err(format!("unsupported Android/Kotlin type {name}")),
+    };
+    basic_descriptor(id)
+}
 impl Resolver {
+    pub(crate) fn new(
+        g: &Graph,
+        target: Target,
+        base_package: Vec<String>,
+    ) -> Result<Self, String> {
+        let mut result = Self {
+            target,
+            base_package,
+            overloaded: BTreeSet::new(),
+        };
+        if matches!(target, Target::Jni) {
+            for (id, node) in &g.nodes {
+                if !node.class.ends_with(".LimeClass") {
+                    continue;
+                }
+                let owner = serde_json::json!({"$ref": id});
+                let functions = get(g, &owner, "functions")?;
+                let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                for function in functions.as_array().ok_or("invalid functions")? {
+                    let function_id = function
+                        .get("$ref")
+                        .and_then(Value::as_str)
+                        .ok_or("invalid function reference")?;
+                    groups
+                        .entry(result.default_name(g, function)?)
+                        .or_default()
+                        .push(function_id.to_owned());
+                }
+                for ids in groups.into_values().filter(|ids| ids.len() > 1) {
+                    result.overloaded.extend(ids);
+                }
+            }
+        }
+        Ok(result)
+    }
+    fn signature(&self, g: &Graph, v: &Value) -> Result<String, String> {
+        match class(g, v)? {
+            "LimeReturnType" => self.signature(g, &get(g, v, "typeRef")?),
+            "LimeBasicTypeRef" => self.signature(g, &get(g, v, "type")?),
+            "LimeBasicType" => {
+                let id = get(g, v, "typeId")?;
+                Ok(basic_descriptor(
+                    id.get("name")
+                        .and_then(Value::as_str)
+                        .ok_or("invalid type id")?,
+                )?
+                .into())
+            }
+            kind => Err(format!(
+                "unsupported Android/Kotlin signature receiver {kind}"
+            )),
+        }
+    }
+    fn is_overloaded(&self, g: &Graph, v: &Value) -> Result<bool, String> {
+        if class(g, v)? != "LimeFunction" {
+            return Ok(false);
+        }
+        let id = v
+            .get("$ref")
+            .and_then(Value::as_str)
+            .ok_or("invalid function reference")?;
+        Ok(self.overloaded.contains(id))
+    }
     fn basic(&self, id: &str) -> Result<&'static str, String> {
-        let (k, j) = match id {
-            "VOID" => ("Unit", "void"),
-            "INT8" => ("Byte", "jbyte"),
-            "UINT8" | "INT16" => ("Short", "jshort"),
-            "UINT16" | "INT32" => ("Int", "jint"),
-            "UINT32" | "INT64" | "UINT64" => ("Long", "jlong"),
-            "BOOLEAN" => ("Boolean", "jboolean"),
-            "FLOAT" => ("Float", "jfloat"),
-            "DOUBLE" => ("Double", "jdouble"),
-            _ => return Err(format!("unsupported Android/Kotlin basic type {id}")),
+        let (k, j) = match basic_descriptor(id)? {
+            "V" => ("Unit", "void"),
+            "B" => ("Byte", "jbyte"),
+            "S" => ("Short", "jshort"),
+            "I" => ("Int", "jint"),
+            "J" => ("Long", "jlong"),
+            "Z" => ("Boolean", "jboolean"),
+            "F" => ("Float", "jfloat"),
+            "D" => ("Double", "jdouble"),
+            _ => unreachable!("primitive descriptors are exhaustive"),
         };
         Ok(match self.target {
             Target::Kotlin => k,
@@ -150,6 +248,7 @@ impl Resolver {
         }
         match selector {
             "" => self.default_name(g, v).map(Some),
+            "signature" if matches!(self.target, Target::Jni) => self.signature(g, v).map(Some),
             "mangled" if matches!(self.target, Target::Jni) => {
                 Ok(Some(mangle(&self.default_name(g, v)?)))
             }
@@ -165,13 +264,13 @@ impl Resolver {
                 .as_array()
                 .ok_or("invalid functions")?
                 .is_empty()),
+            "isOverloaded" => self.is_overloaded(g, v),
             "hasAnyComment"
             | "isInternal"
             | "hasFactoryOnlyCompanion"
             | "hasStaticProperties"
             | "isExceptionSameForCtorAndHookFun"
             | "returnsOpaqueHandle"
-            | "isOverloaded"
             | "hasExternalConverter"
             | "hasConstructors"
             | "hasOverloadedLambda"

@@ -237,7 +237,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
         }
         if file.contains_quoted_identifiers {
             return Err(format!(
-                "{}: Android/Kotlin A1: unsupported quoted identifier",
+                "{}: Android/Kotlin: unsupported quoted identifier",
                 file.path
             ));
         }
@@ -349,11 +349,8 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         "finalize",
                     ]
                     .contains(&method_name.as_str())
-                        || !methods.insert(method_name.clone())
                     {
-                        return Err(format!(
-                            "reserved or overloaded function name: {method_name}"
-                        ));
+                        return Err(format!("reserved function name: {method_name}"));
                     }
                     let cpp_method = crate::template::native_cpp::cpp_rule_name(
                         &BTreeMap::new(),
@@ -361,9 +358,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         &method.name,
                         false,
                     )?;
-                    if !crate::cpp_generation::cpp_identifier(&cpp_method)
-                        || !cpp_methods.insert(cpp_method.clone())
-                    {
+                    if !crate::cpp_generation::cpp_identifier(&cpp_method) {
                         return Err(format!(
                             "reserved or colliding C++ function name: {cpp_method}"
                         ));
@@ -373,6 +368,8 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     }
                     let mut params = BTreeSet::new();
                     let mut cpp_params = BTreeSet::new();
+                    let mut signature = String::new();
+                    let mut cpp_signature = Vec::new();
                     for param in &method.params {
                         plain(param)?;
                         let param_name = name(&param.name, false)?;
@@ -397,17 +394,30 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                                 "reserved or colliding C++ parameter name: {cpp_param}"
                             ));
                         }
-                        ty(param.ty.as_ref().ok_or("missing parameter type")?, false)?;
+                        let param_type = param.ty.as_ref().ok_or("missing parameter type")?;
+                        ty(param_type, false)?;
+                        signature.push_str(crate::template::native_android::lime_descriptor(
+                            &param_type.name,
+                        )?);
+                        cpp_signature.push(param_type.name.clone());
                     }
                     if params.iter().any(|p| params.contains(&format!("j{p}"))) {
                         return Err("JNI parameter and local name collision".into());
+                    }
+                    if !methods.insert((method_name.clone(), signature)) {
+                        return Err(format!(
+                            "Kotlin function signature collision: {method_name}"
+                        ));
+                    }
+                    if !cpp_methods.insert((cpp_method.clone(), cpp_signature)) {
+                        return Err(format!("colliding C++ function signature: {cpp_method}"));
                     }
                 }
                 Ok(())
             };
             check().map_err(|e| {
                 format!(
-                    "{}:{}:{}: Android/Kotlin A1: {e}",
+                    "{}:{}:{}: Android/Kotlin: {e}",
                     file.path, class.span.line, class.span.column
                 )
             })?;
@@ -508,7 +518,7 @@ pub fn generate(
                 contents,
             })
         };
-    renderer.set_android_target(Target::Kotlin, options.kotlin_base_package.clone());
+    renderer.set_android_target(Target::Kotlin, options.kotlin_base_package.clone())?;
     let base_path = format!("android-kotlin/{}", full_internal.join("/"));
     for (template, path) in [
         ("KotlinNativeBase", "NativeBase.kt"),
@@ -569,7 +579,7 @@ pub fn generate(
             contents,
         );
     }
-    renderer.set_android_target(Target::Jni, options.kotlin_base_package.clone());
+    renderer.set_android_target(Target::Jni, options.kotlin_base_package.clone())?;
     let utility_data = json!({"internalNamespace":options.cpp_internal_namespace,"internalPackages":full_internal,"durationPackage":format!("{}/time",full_internal.join("/")),"platformName":"kotlin"});
     let utilities = [
         "CppProxyBase",
@@ -699,4 +709,37 @@ pub fn generate(
         );
     }
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate, Options};
+    use crate::{parse, Model};
+
+    fn check(source: &str) -> Result<(), String> {
+        let text = format!("package sample\n{source}\n");
+        let model = Model {
+            schema_version: 1,
+            files: vec![parse("test.lime", &text, false)?],
+        };
+        validate(&model, &Options::default())
+    }
+
+    #[test]
+    fn overload_signatures_use_emitted_names_and_ordered_widened_types() {
+        check("class A { static fun do_work(): Int static fun doWork(a: UInt, b: Boolean): Int static fun do_work(a: Boolean, b: UInt): Int }\nclass B { static fun doWork(): Int }").unwrap();
+        for (left, right) in [
+            ("Short", "UByte"),
+            ("Int", "UShort"),
+            ("Long", "UInt"),
+            ("ULong", "UInt"),
+            ("Long", "ULong"),
+        ] {
+            let source = format!("class A {{ static fun do_work(a: {left}): Int static fun doWork(a: {right}): Double }}");
+            assert!(
+                check(&source).unwrap_err().contains("collision"),
+                "{source}"
+            );
+        }
+    }
 }
