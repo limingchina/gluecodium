@@ -10,8 +10,8 @@ jars = glob.glob('gluecodium/build/install/gluecodium/lib/gluecodium-*.jar')
 if len(jars) != 1:
     sys.exit(f'Expected one installed gluecodium jar; found {jars}')
 files = sorted(root.rglob('*.mustache'))
-if len(files) != 315:
-    sys.exit(f'Expected 315 production templates; found {len(files)}')
+if len(files) != 318:
+    sys.exit(f'Expected 318 production templates; found {len(files)}')
 with zipfile.ZipFile(jars[0]) as jar:
     source_names = {'templates/' + path.relative_to(root).as_posix() for path in files}
     jar_names = {name for name in jar.namelist()
