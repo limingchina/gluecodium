@@ -1,0 +1,8 @@
+package review
+interface Api {
+    @EnableIf("Missing")
+    fun use(removed: Int)
+    fun use(kept: String)
+    // [use.kept:1]
+    fun docs()
+}

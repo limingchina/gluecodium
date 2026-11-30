@@ -1,0 +1,51 @@
+{
+  "jvm_sorted_roots": [
+    "oracle.errors.GlobalError",
+    "oracle.errors.RenamedError",
+    "oracle.errors.Shared",
+    "oracle.errors.AuxiliaryPayload",
+    "oracle.errors.AuxiliaryOnly",
+    "oracle.errors.Ordinary",
+    "oracle.errors.Service"
+  ],
+  "jvm_reverse_roots": [
+    "oracle.errors.Service",
+    "oracle.errors.GlobalError",
+    "oracle.errors.RenamedError",
+    "oracle.errors.Shared",
+    "oracle.errors.AuxiliaryPayload",
+    "oracle.errors.AuxiliaryOnly",
+    "oracle.errors.Ordinary"
+  ],
+  "native_sorted_roots": [
+    "oracle.errors.GlobalError",
+    "oracle.errors.RenamedError",
+    "oracle.errors.Shared",
+    "oracle.errors.AuxiliaryPayload",
+    "oracle.errors.AuxiliaryOnly",
+    "oracle.errors.Ordinary",
+    "oracle.errors.Service"
+  ],
+  "identical_output_bytes": true,
+  "identical_source_sets": true,
+  "schema": "gluecodium.m15-file-order-proof",
+  "version": 1,
+  "java_distribution": "gluecodium-14.2.2",
+  "jvm_jar_sha256": "74af3f61ed74c3eeb17f4086a72535574c3e8fa2e8fc66cd69cfe03dbb5a5402",
+  "source_sha256": {
+    "input/Errors.lime": "2b00d3db9d8f0e27b94c637c8886d49c4fb8d8bd0c8a01bfce448e16aa16e4ba",
+    "input/Service.lime": "3c633adc44ba1976d6648679434afa628b1a21275991db9c5639141b9536ae16",
+    "auxiliary/Auxiliary.lime": "74ea2283f7cddf6244e69e57b466c0659de94e0959501302b891907936187ab6"
+  },
+  "sorted_main_inputs": [
+    "Errors.lime",
+    "Service.lime"
+  ],
+  "reverse_main_inputs": [
+    "Service.lime",
+    "Errors.lime"
+  ],
+  "output_file_count": 26,
+  "output_tree_sha256": "ff685f56854ded4ed98179b468c5ffae4bc156102a3f58d1e285f2a5cb2619b9",
+  "explanation": "Same LIME sources and options; reversed explicit JVM input order changes ordered raw main roots while full generated output and source sets remain equal. JVM input order must match native sorted discovery before comparing order-sensitive projections."
+}

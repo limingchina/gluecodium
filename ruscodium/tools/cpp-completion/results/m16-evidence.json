@@ -1,0 +1,490 @@
+{
+  "revision": "9cac6466730478648c0881d153fdae26ea10ace7",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n",
+  "java_version": "openjdk version \"17.0.16\" 2025-07-15\nOpenJDK Runtime Environment Temurin-17.0.16+8 (build 17.0.16+8)\nOpenJDK 64-Bit Server VM Temurin-17.0.16+8 (build 17.0.16+8, mixed mode, sharing)",
+  "native_binaries_sha256": {
+    "ruscodium": "1e629b5448ada3811097e2f737ec6a954464353148cbb6a6044b83ef2fe82727",
+    "cpp_inventory": "9d3fe6d501004bcbc3be170b8bcdaa43c8a537943e1bf1006e4b89bc7b1df9e9",
+    "cpp_completion_inventory": "d527fa591c7a1dccbae27832b2c87fe8f5443a533f48da2607d7f13d74982482"
+  },
+  "expected_smoke_validation_failures": [
+    "strict_fail_immutable",
+    "strict_fail_internal"
+  ],
+  "smoke": [
+    {
+      "case": "annotations",
+      "files": 29,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "async",
+      "files": 28,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "attributes",
+      "files": 44,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "basic_types",
+      "files": 26,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "comments",
+      "files": 62,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "constants",
+      "files": 30,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "constructors",
+      "files": 26,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "dates",
+      "files": 27,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "declaration_order",
+      "files": 32,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "defaults",
+      "files": 62,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "defaults_const",
+      "files": 66,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "duplicate_names",
+      "files": 30,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "durations",
+      "files": 28,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "enums",
+      "files": 40,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "equatable",
+      "files": 38,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "errors",
+      "files": 32,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "escaped_names",
+      "files": 24,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "expose_internals",
+      "files": 36,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "external_types",
+      "files": 108,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "field_constructors",
+      "files": 74,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "full_name",
+      "files": 22,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "generic_types",
+      "files": 46,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "inheritance",
+      "files": 77,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "instances",
+      "files": 34,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "internal_fields",
+      "files": 28,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "kotlin_coroutines",
+      "files": 40,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "lambdas",
+      "files": 32,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "listeners",
+      "files": 42,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "locales",
+      "files": 22,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "method_overloads",
+      "files": 48,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "multiple_inheritance",
+      "files": 38,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "name_clash_overloads",
+      "files": 24,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "name_rules",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "namespace_basic",
+      "files": 24,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "nesting",
+      "files": 48,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "no_cache",
+      "files": 22,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "nullable",
+      "files": 26,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "packages",
+      "files": 22,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "platform_names",
+      "files": 24,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "properties",
+      "files": 24,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "serialization",
+      "files": 22,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "skip",
+      "files": 104,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "strict_fail_immutable",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "expected_validation_failure"
+    },
+    {
+      "case": "strict_fail_internal",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "expected_validation_failure"
+    },
+    {
+      "case": "structs",
+      "files": 56,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "throwing_constructors",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "typedefs",
+      "files": 30,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "visibility_attribute",
+      "files": 55,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "visibility_platform",
+      "files": 72,
+      "snapshot": "match",
+      "lime": "match"
+    }
+  ],
+  "verified_template_count": 315,
+  "functional": [
+    {
+      "case": "functional",
+      "files": 786,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "namerules",
+      "files": 26,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "filtered-overloads",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "overflow",
+      "files": 22,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "markdown",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "quoted-names",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "quoted-unicode",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "quoted-dots",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "quoted-dots-reference",
+      "files": 22,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "quoted-dots-nested",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "open-interface",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "open-narrow-interface",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "raw-newline-string",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "raw-tab-string",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "filtered-first-overload",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "filtered-first-overload-ambiguous",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "duplicate-container-nested",
+      "files": 22,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "doc-heading-reference",
+      "files": 22,
+      "snapshot": "match",
+      "lime": "match"
+    },
+    {
+      "case": "unicode-tags",
+      "files": 20,
+      "snapshot": "match",
+      "lime": "match"
+    }
+  ],
+  "commonmark_matches": 652,
+  "mixed_container_matches": 25,
+  "retained_enum_cases": {
+    "baseline": 26,
+    "custom": 22,
+    "default": 22,
+    "names-values": 26,
+    "no-output": 18,
+    "owners": 30,
+    "package": 26,
+    "throw-target": 26
+  },
+  "consumer_parity": {
+    "profile": "gluecodium.cpp-consumer-parity",
+    "strict_passed": false,
+    "status": "expected_upstream_failure_parity_and_runtime_match",
+    "strict": {
+      "translation_units": 493,
+      "known_failing_units": 27,
+      "strict_passed": false,
+      "diagnostic_parity": true
+    },
+    "compatibility": {
+      "translation_units": 493,
+      "test_sources": 10,
+      "gtest_cases": 216,
+      "runtime_parity": true,
+      "warning_exceptions": [
+        "reorder",
+        "unused-parameter",
+        "sign-compare",
+        "unused-result",
+        "unused-variable"
+      ],
+      "include_exceptions": [
+        "cstdint"
+      ]
+    },
+    "naming": {
+      "strict_passed": false,
+      "diagnostic_parity": true,
+      "compatibility_runtime_passed": true
+    }
+  },
+  "m16_reports_tar_gz_sha256": "d285e2a940e53a11120c071450d0ed267444fae6d157a3476b4ac00a1831d168",
+  "reports_sha256": {
+    "aggregate-provenance.json": "7de87a87a46652f8e8bec6d79c7ec5f41a6ff018118a5fd48588d826cd8de2f9",
+    "consumer-jvm-compatibility/report.json": "595119c005e6d687d11f92f92ae9844ae36f734aee2a943f58bfc11459bb1062",
+    "consumer-jvm-compatibility/tests.xml": "d5ea9d8123789297658d8256bfa5d67018b5e764fe839cf87877a01304dc100d",
+    "consumer-jvm-strict/report.json": "f3e9f45a63c243ced5a9d1f24c68390b7d721c80f5a7617148dcae966db1d860",
+    "consumer-native-compatibility/report.json": "b5a0b836419ba3b7d538bb4c9b60753f834fdeda9c61a3c3b15db5ce6ecea2c7",
+    "consumer-native-compatibility/tests.xml": "9ebafa74460d3a769c2b16909b262742bc43e5fbb8ec70a32fc92f32f46c17de",
+    "consumer-native-strict/report.json": "d26b678c6895162bc6c5927791200b264a5ec8d1c5ba72d351cdd43fac3bbcd8",
+    "consumer-parity.json": "531500d02b89cf6db6fd322a6ab9ce50605d991da79bc3a559b94308003664c9",
+    "functional.json": "af8746097fe00bdc6eccd426001474129913d2984068f7c2fc9d6d1f32d61950",
+    "functional/inventory/functional-inventory.json": "1242025e635f23bf0d56e88f456a069aad58e951b96d873935be4d63a35b26a2",
+    "m15.json": "90ea62ad83ab451060c99b5c886035ce083dfa613e26a20535d82b8bf9da60ca",
+    "markdown.json": "4aba2285a7c9fbd030ce9eb1c6d1519ce11caa48f3046685261e132a56ea23a5",
+    "namerules-consumer-jvm/report.json": "e6dc3868eab77200d3d61e770e342412caec026c5661d34f69d56d6dff4ee0b6",
+    "namerules-consumer-native/report.json": "d213030268fd91a53fc8b05afae4ade94b936ba91356a53c013dd7f44f1165cc",
+    "native-build.json": "78e9175d6463dea63bf1fa3172d8477cdc106f3758a5fef71b278501eddcc4ac",
+    "smoke.json": "19deae044ca6e921806f3ff2032d218174b3321c78fc4dc3aa85f042ae9d9d7f"
+  }
+}

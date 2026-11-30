@@ -1,0 +1,8 @@
+package review
+
+interface Foo {}
+
+// [Foo]: /url
+// ===
+// [Foo]
+interface Api {}

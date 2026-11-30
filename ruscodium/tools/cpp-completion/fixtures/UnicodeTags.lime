@@ -1,0 +1,11 @@
+package review
+
+@EnableIf("CAFÉ")
+struct Enabled {
+    value: Int
+}
+
+@Skip("CAFÉ")
+struct Hidden {
+    value: Int
+}

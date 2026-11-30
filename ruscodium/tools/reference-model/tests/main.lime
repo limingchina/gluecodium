@@ -1,0 +1,3 @@
+package example.main
+import example.aux.Auxiliary
+struct Main { dependency: Auxiliary }

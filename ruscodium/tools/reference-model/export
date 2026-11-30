@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+if [[ -n ${JAVA_HOME:-} ]]; then
+  javac="$JAVA_HOME/bin/javac"
+  java="$JAVA_HOME/bin/java"
+else
+  javac=javac
+  java=java
+fi
+command -v "$javac" >/dev/null 2>&1 && command -v "$java" >/dev/null 2>&1 || {
+  echo "Java 17 JDK required: set JAVA_HOME or put java and javac on PATH" >&2; exit 1;
+}
+lib="$repo/gluecodium/build/install/gluecodium/lib"
+[[ -d "$lib" ]] || { echo "Missing installed JVM libraries: $lib" >&2; exit 1; }
+classes=$(mktemp -d)
+trap 'rm -rf "$classes"' EXIT
+"$javac" -cp "$lib/*" -d "$classes" "$here/ReferenceModel.java"
+cd "$repo"
+"$java" -cp "$classes:$lib/*" ReferenceModel "$@"
