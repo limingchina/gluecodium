@@ -43,5 +43,5 @@ compiler checks the conflicting `Short` signatures emitted by the JVM
 generator for a `UByte`/`Short` overload pair. RusCodium rejects the pair
 during generation, before writing any output. The optional JSON evidence
 records tool versions, output hashes, source identities and commands.
-The [A1 release evidence](results/a1-evidence.json) records the checked-in
-milestone.
+The checked-in evidence covers the [initial scalar release](results/a1-evidence.json)
+and the [static overload release](results/a2a-evidence.json).

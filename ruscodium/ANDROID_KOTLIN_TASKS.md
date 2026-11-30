@@ -125,17 +125,22 @@ Keep later-stage items open until their broader acceptance gates pass.
 - [x] Update capability documentation to the tested A1 contract and remaining
   limitations; commit tested logical increments on the Android/Kotlin branch.
 
-## Deferred Android/Kotlin parity
+## A2a static primitive overloads
 
-- [ ] A2a: Distinguish static primitive overloads by emitted Kotlin name and
+- [x] Distinguish static primitive overloads by emitted Kotlin name and
   ordered JVM parameter descriptors. Render the existing JNI long-name
   template and preserve the C++ overloads.
-- [ ] A2a: Compare complete JVM and Rust output trees. Execute overload
+- [x] Compare complete JVM and Rust output trees. Execute overload
   dispatch through host JNI, check both Android links and exports, and
   verify that widened and return-only collisions leave output untouched.
-- [ ] A2: Kotlin/custom/platform names, escaped/duplicate names, documentation,
-  static properties/constants and overload validation after Kotlin/JVM widening
-  and erasure; exercise the existing static primitive functional sources/tests.
+- [x] Complete independent Sol 6.1 xhigh review and rerun the live template,
+  C++ smoke and functional comparisons on the committed source.
+
+## Deferred Android/Kotlin parity
+
+- [ ] Complete A2 with Kotlin/custom/platform names, escaped and duplicate
+  names, documentation, static properties and constants. Exercise the
+  existing static primitive functional sources and tests.
 - [ ] A3: String/blob, nullable/boxed values, aliases, enums, structs/defaults/
   field constructors, collections, Date/Duration/Locale and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
@@ -165,9 +170,6 @@ Keep later-stage items open until their broader acceptance gates pass.
   5 MAIN + 33 COMMON Android/Kotlin files, all Kotlin compiled with embeddable
   Kotlin 1.9.23, host JNI linked and Kotlin calls passed, arm64 API 24 linked.
   Native Android/Kotlin generation is not yet covered by this observation.
-- Native A1 implementation, comparisons, compile/runtime results and review:
-  pending.
-
 - A1 implementation `2164c7978` and review fix `455537df8` are on the
   Android/Kotlin branch. The release run tested the clean `455537df8` source,
   using Kotlin 1.9.23, Java 17.0.16, Android SDK 31 and NDK 24.0.8215888.
@@ -194,3 +196,17 @@ Keep later-stage items open until their broader acceptance gates pass.
   shadowing, C++ keyword checks, JNI parameter collision, inherited JVM method
   names and same-package `NativeBase` imports. The final review verified the
   runtime-helper fixes, and the release oracle exercised the regression cases.
+- A2a release checks ran on clean `e28a30f20` against Gluecodium 14.3.0.
+  All 239 generated files matched in paths, source sets and bytes across four
+  cases. Thirty rejections preserved both output trees. The Kotlin compiler
+  reproduced the widened `UByte`/`Short` conflict in JVM-generated code.
+  Host Kotlin/JNI dispatch passed, and both Android API 24 libraries linked
+  with the expected JNI exports. Device execution remains open.
+  [A2a release evidence](tools/android-kotlin-oracle/results/a2a-evidence.json)
+- The A2a review found no blockers. An additional live comparison covered
+  all 50 pairs of primitive types with distinct JVM descriptors across 150
+  methods. The 58 generated files matched and Kotlin compilation passed.
+- Formatting, all-target Clippy, 167 Rust tests and 53 Python tests passed.
+  All 318 installed templates and 41 render fixtures matched. Both C++
+  routes matched 1,878 files across 47 smoke cases, preserved the two strict
+  validation failures, and matched 1,160 files across 19 functional cases.

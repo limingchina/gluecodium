@@ -222,9 +222,9 @@ explicitly planned and verified.
 
 Expand the A1 static function contract to overloads with distinct ordered
 parameter descriptors after Kotlin's unsigned widening. Group functions by
-their emitted Kotlin name within each class. Return types do not distinguish
-overloads. Keep the class, type, name, annotation and visibility guards that
-make the Kotlin, JNI and C++ source models equivalent for this slice.
+their emitted Kotlin name within each class. Only ordered parameter types
+distinguish overloads. Keep the class, type, name, annotation and visibility
+guards that make the Kotlin, JNI and C++ source models equivalent for this slice.
 
 Derive JNI overload membership from the native model and emit long JNI names
 through the original Mustache templates. Verify the empty suffix for the
