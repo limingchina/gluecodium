@@ -58,7 +58,7 @@ fn production_templates_parse() {
         Path::new("../gluecodium/src/main/resources/templates"),
         &mut count,
     );
-    assert_eq!(count, 315);
+    assert_eq!(count, 318);
 }
 #[test]
 fn sections_scope_partials_and_iterate() {

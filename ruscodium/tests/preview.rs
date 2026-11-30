@@ -71,7 +71,7 @@ fn tracked_corpus_parses() {
         .lines()
         .filter(|p| !p.starts_with("ruscodium/"))
         .collect();
-    assert_eq!(files.len(), 345);
+    assert_eq!(files.len(), 349);
     for path in files {
         let text = fs::read_to_string(root.join(path)).unwrap();
         if let Err(e) = parse(path, &text, false) {
