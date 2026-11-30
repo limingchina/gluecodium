@@ -218,6 +218,27 @@ of A6 earlier. Each expansion needs its own bounded guards, oracle cases and
 updated capability statement. Keep Java source generation deferred until it is
 explicitly planned and verified.
 
+### A2a: static primitive overloads
+
+Expand the A1 static function contract to overloads with distinct ordered
+parameter descriptors after Kotlin's unsigned widening. Group functions by
+their emitted Kotlin name within each class. Return types do not distinguish
+overloads. Keep the class, type, name, annotation and visibility guards that
+make the Kotlin, JNI and C++ source models equivalent for this slice.
+
+Derive JNI overload membership from the native model and emit long JNI names
+through the original Mustache templates. Verify the empty suffix for the
+zero-argument member, unsigned widening and ordered multi-parameter suffixes.
+The JVM generator may emit a collision between otherwise distinct LIME types
+that map to the same Kotlin type. Confirm that failure with the Kotlin
+compiler and reject such inputs before RusCodium writes any output.
+
+Extend the live JVM oracle to compare the full output trees and exercise
+overload dispatch through Kotlin and C++ on the host JVM. Verify the exported
+symbols when linking for both Android ABIs. The remaining A2 milestones
+cover custom and platform names, documentation, static properties, constants
+and the unchanged upstream functional fixtures.
+
 For complete Android/Kotlin parity, dynamically inventory the actual smoke and
 functional configurations, including options files, shared runtime files,
 external support sources and both source sets. Run the existing functional

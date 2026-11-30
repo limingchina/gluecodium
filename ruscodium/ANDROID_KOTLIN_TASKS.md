@@ -127,6 +127,12 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## Deferred Android/Kotlin parity
 
+- [ ] A2a: Distinguish static primitive overloads by emitted Kotlin name and
+  ordered JVM parameter descriptors. Render the existing JNI long-name
+  template and preserve the C++ overloads.
+- [ ] A2a: Compare complete JVM and Rust output trees. Execute overload
+  dispatch through host JNI, check both Android links and exports, and
+  verify that widened and return-only collisions leave output untouched.
 - [ ] A2: Kotlin/custom/platform names, escaped/duplicate names, documentation,
   static properties/constants and overload validation after Kotlin/JVM widening
   and erasure; exercise the existing static primitive functional sources/tests.
