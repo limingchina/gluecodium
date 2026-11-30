@@ -136,6 +136,16 @@ Keep later-stage items open until their broader acceptance gates pass.
 - [x] Complete independent Sol 6.1 xhigh review and rerun the live template,
   C++ smoke and functional comparisons on the committed source.
 
+## A2b scalar API documentation and functional tests
+
+- [ ] Render plain scalar API prose and structured parameter and return
+  prose from native LIME comment data using the original templates.
+- [ ] Compare complete output for the upstream static integer, Boolean and
+  floating-point sources. Run the scalar assertions through host JNI and
+  link the library for both Android ABIs.
+- [ ] Compare targeted documentation cases against the live JVM and verify
+  that unsupported markup and directives leave output untouched.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with Kotlin/custom/platform names, escaped and duplicate

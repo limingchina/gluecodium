@@ -239,6 +239,21 @@ symbols when linking for both Android ABIs. The remaining A2 milestones
 cover custom and platform names, documentation, static properties, constants
 and the unchanged upstream functional fixtures.
 
+### A2b: scalar API documentation and functional tests
+
+Support plain documentation on the static scalar API using the native LIME
+comment data and the existing Kotlin and C++ Mustache templates. Compare
+class and method prose and structured parameter and return prose with the
+live JVM generator. Keep a scope guard for markup, references and platform
+directives until their Kotlin formatting and resolution are ported.
+
+Generate the upstream integer, Boolean and floating-point functional inputs
+together. Compare the complete MAIN and COMMON trees, compile them with the
+upstream handwritten C++, and run the upstream scalar assertions through host
+JNI with JUnit. The host harness loads the shared library directly and
+adapts the Robolectric setup in temporary copies of the tests. Link the native
+output for both Android ABIs at API 24.
+
 For complete Android/Kotlin parity, dynamically inventory the actual smoke and
 functional configurations, including options files, shared runtime files,
 external support sources and both source sets. Run the existing functional
