@@ -240,37 +240,37 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A2h bounded platform-specific scalar API documentation
 
-- [ ] Commit the A2h plan and this unchecked task list before implementation;
+- [x] Commit the A2h plan and this unchecked task list before implementation;
   retain the requested Terra 6.1 xhigh implementation and independent Sol 6.1
   xhigh review roles and the unchanged production Mustache templates.
-- [ ] Admit only same-line, nonempty plain-prose inline sections with the
+- [x] Admit only same-line, nonempty plain-prose inline sections with the
   canonical case-sensitive `Cpp`, `Kotlin`, `Java`, `Swift` and `Dart` labels,
   including distinct shared label lists, adjacent/repeated sections and
   untagged prose, across the existing scalar documentation locations and
   A2g property blocks. Preserve the existing structured block contract.
-- [ ] Validate retained source before adapter projection: reject unknown or
+- [x] Validate retained source before adapter projection: reject unknown or
   wrong-case labels, duplicate shared labels, empty/nested/unterminated or
   multiline inline sections, escapes, placeholders, suppression, unsafe
   delimiters and unsupported directives, markup and whitespace even in ignored
   sections. Validate assembled Kotlin and C++ prose for unsupported paragraph,
   spacing, indentation or list forms created by branch concatenation.
-- [ ] Reuse canonical ordered tagged comments and native target selection;
+- [x] Reuse canonical ordered tagged comments and native target selection;
   preserve empty target projections, target-specific comment presence, bare
   parameter/return lines and empty description lines when sibling prose remains
   visible, and the static Kotlin omission/C++ inclusion of `@description`.
   Keep all prior declaration, naming, scalar and collision guards.
-- [ ] Compare complete JVM and Rust MAIN/COMMON trees, accompanying C++ and
+- [x] Compare complete JVM and Rust MAIN/COMMON trees, accompanying C++ and
   runtime files for all labels/shared lists, target-only and ignored-only
   comments, class/constant/method and structured/attached parameter/return
   prose, ordinary/structured property and attached accessor prose, all accessor
   forms, explicit aliases, setter naming rules, multiline/block comments and
   LF/CRLF. Mutate Kotlin-only, Cpp-only and ignored-platform prose independently
   and verify exact changed or unchanged outputs and upstream omissions.
-- [ ] Compile all emitted Kotlin and JNI/C++; execute the documented API for
+- [x] Compile all emitted Kotlin and JNI/C++; execute the documented API for
   both generators through host JNI and offline Robolectric and link both
   Android API 24 ABIs with checked exports. Retain the original scalar tests
   and all previous acceptance cases.
-- [ ] Verify mixed-input no-write failures for every new documentation guard,
+- [x] Verify mixed-input no-write failures for every new documentation guard,
   forbidden ignored prose and invalid assembled projections; retain prior
   negatives except forms explicitly admitted by A2h. Pass formatting, offline
   all-target Clippy, Rust/Python tests, release build, live template checks and
@@ -462,3 +462,23 @@ Keep later-stage items open until their broader acceptance gates pass.
   live JVM and Rust output trees matched for 113 additional comment variants,
   including tag ordering, indentation, line endings, Unicode prose,
   read-only accessors and attached accessor comments.
+- A2h release checks on clean `6c5ccd647` matched 2,077 files across 34 live
+  JVM comparisons. The platform documentation cases covered all five labels,
+  shared lists, adjacent sections, empty projections, bare Kotlin tags and
+  structured property blocks. Separate mutations verified Kotlin-only and
+  C++-only changes, ignored-platform text and CRLF equivalence. All 133
+  rejection cases preserved both output directories.
+  [A2h release evidence](tools/android-kotlin-oracle/results/a2h-evidence.json)
+- The documented API passed host JNI and offline Robolectric for both
+  generators, with 43 offline tests per generator overall. The Rust-generated
+  libraries linked for `arm64-v8a` and `x86_64` at API 24 with verified JNI
+  exports. Formatting, all-target Clippy, 182 Rust tests and 53 Python tests
+  passed. All 318 templates and 41 render fixtures matched. Both C++ paths
+  matched 1,878 smoke and 1,160 functional files and preserved the two expected
+  strict validation failures.
+- Independent Sol 6.1 xhigh review matched 247 files across a separate
+  platform documentation matrix and identified an upstream Kotlin/JNI name
+  divergence for properties that follow same-named members. RusCodium requires
+  explicit Kotlin names for those accessors. Three additional comparisons
+  matched the live JVM for property-first, fully aliased and read-only aliased
+  declarations. Follow-up review passed.
