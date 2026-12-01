@@ -832,9 +832,29 @@ class AccessorCollision {
         collision = self.run(self.args.cxx, '-std=c++17', '-x', 'c++', '-fsyntax-only',
                              f'-I{self.args.java_home / "include"}', f'-I{self.args.java_home / "include/linux"}',
                              header, failure='conflicting declaration|conflicting types').strip()
+        shadow = folder / 'ShadowedProperty.lime'
+        shadow.write_text('''package sample.rejected
+class ShadowedProperty {
+    static fun attached(): Void
+    static property attached: Boolean
+}
+''', encoding='utf-8')
+        main, common = folder / 'shadow-main', folder / 'shadow-common'
+        self.reference([shadow], main, common, DEFAULT_OPTIONS)
+        kotlin = main / 'android-kotlin/com/example/sample/rejected/ShadowedProperty.kt'
+        jni = main / 'android-kotlin/jni/com_example_sample_rejected_ShadowedProperty.cpp'
+        kotlin_text, jni_text = (file.read_text(encoding='utf-8') for file in (kotlin, jni))
+        if not all(name in kotlin_text for name in ('external fun get()', 'external fun set(value: Boolean)')):
+            raise ValueError('reference no longer reproduces the shadowed Kotlin accessor names')
+        prefix = 'Java_com_example_sample_rejected_ShadowedProperty_'
+        if (not all(prefix + name in jni_text for name in ('isAttached(', 'setAttached('))
+                or any(prefix + name in jni_text for name in ('get(', 'set('))):
+            raise ValueError('reference no longer reproduces the shadowed Kotlin/JNI name mismatch')
         print('reference compilers confirm both Long literal limits and the short JNI accessor collision', flush=True)
-        return {'inputs': file_hashes([source, accessor], folder),
-                'constant_diagnostic': constants, 'accessor_diagnostic': collision}
+        print('reference Kotlin declarations and JNI exports diverge for shadowed properties', flush=True)
+        return {'inputs': file_hashes([source, accessor, shadow], folder),
+                'constant_diagnostic': constants, 'accessor_diagnostic': collision,
+                'shadowed_property_outputs': file_hashes([kotlin, jni], main)}
 
     def negatives(self, original):
         folder = self.work / 'negative'
@@ -857,6 +877,9 @@ class AccessorCollision {
             'void property': ('class Rejected {\nstatic property value: Void\n}', 'property|type|void'),
             'normalized accessor collision': ('class Rejected {\nstatic property some_value: Int\nstatic property someValue: Int\n}', 'accessor|colli'),
             'accessor and function collision': ('class Rejected {\nstatic property count: Int { get }\nstatic fun getCount(input: Boolean): Int\n}', 'accessor|colli'),
+            'property shadows an earlier function': ('class Rejected {\nstatic fun ready(): Void\nstatic property ready: Boolean\n}', 'property source name collision'),
+            'property shadows an earlier constant': ('class Rejected {\nconst ready: Int = 1\nstatic property ready: Boolean { get }\n}', 'property source name collision'),
+            'shadowed property with only a getter alias': ('class Rejected {\nstatic fun ready(): Void\nstatic property ready: Boolean { @Kotlin("readReady") get set }\n}', 'property source name collision'),
             'string constant': ('class Rejected {\nconst value: String = "unsupported"\n}', 'constant|type'),
             'Long minimum constant': ('class Rejected {\nconst value: Long = -9223372036854775808\n}', 'constant|range'),
             'oversized ULong constant': ('class Rejected {\nconst value: ULong = 9223372036854775808\n}', 'constant|range'),

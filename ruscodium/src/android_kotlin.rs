@@ -879,7 +879,9 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 let mut cpp_accessors = BTreeSet::new();
                 let mut constants = BTreeSet::new();
                 let mut cpp_constants = BTreeSet::new();
+                let mut source_member_names = BTreeSet::new();
                 for member in &class.children {
+                    let shares_source_name = !source_member_names.insert(member.name.as_str());
                     if member.kind == "property" {
                         plain(member, false)?;
                         let property_docs = documentation(member, DocumentationKind::Property)?;
@@ -951,6 +953,14 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                                 .map(kotlin_override)
                                 .transpose()?
                                 .flatten();
+                            // With a suffixed property path the JVM Kotlin resolver
+                            // falls back to `get`/`set`, but JNI uses the property name.
+                            if shares_source_name && explicit_name.is_none() {
+                                return Err(format!(
+                                    "property source name collision for {} requires an explicit Kotlin {mode} name",
+                                    member.name
+                                ));
+                            }
                             if let Some(n) = explicit_name
                                 .as_deref()
                                 .filter(|n| reserved_kotlin_function(n))
@@ -1563,6 +1573,43 @@ class `class` {
         }
         assert!(check("class JvmField {}\nclass A { const x: Int = 1\n}").is_err());
         check("class JvmField {}\nclass A { static fun f() }").unwrap();
+    }
+
+    #[test]
+    fn shadowed_property_needs_explicit_accessor_names() {
+        check("class A { static property flag: Boolean\nstatic fun flag() }").unwrap();
+        check(
+            r#"class A {
+            static fun flag()
+            static property flag: Boolean {
+                @Kotlin("readFlag") get
+                @Kotlin("writeFlag") set
+            }
+        }"#,
+        )
+        .unwrap();
+        check(
+            r#"class A {
+            const flag: Int = 1
+            static property flag: Boolean { @Kotlin("readFlag") get }
+        }"#,
+        )
+        .unwrap();
+        for source in [
+            "class A {\nstatic fun flag()\nstatic property flag: Boolean\n}",
+            "class A {\nconst flag: Int = 1\nstatic property flag: Boolean { get }\n}",
+            r#"class A {
+                static fun flag()
+                static property flag: Boolean { @Kotlin("readFlag") get set }
+            }"#,
+        ] {
+            assert!(
+                check(source)
+                    .unwrap_err()
+                    .contains("property source name collision"),
+                "{source}"
+            );
+        }
     }
 
     #[test]

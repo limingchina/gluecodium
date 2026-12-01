@@ -101,7 +101,10 @@ Static scalar properties generate explicit Kotlin accessor functions. For
 example, `static property count: UInt` generates `getCount(): Long` and
 `setCount(value: Long)`. Use `{ get }` for a read-only property. The generator
 accepts public, uncached properties and plain prose on properties and their
-accessors. Structured property comments can use `@value` for the getter return
+accessors. A property declared after a function or constant with the same LIME
+name requires explicit Kotlin names for its accessors.
+
+Structured property comments can use `@value` for the getter return
 and setter parameter, and `@get` and `@set` for accessor descriptions. Each
 tag starts a line with plain prose, and structured comments require one
 `@value`. Use `@description` for additional C++ accessor prose.
