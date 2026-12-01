@@ -170,18 +170,18 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A2e Kotlin naming-rule files
 
-- [ ] Load a Kotlin properties file and apply its formats, prefixes and
+- [x] Load a Kotlin properties file and apply its formats, prefixes and
   suffixes to supported declarations and JNI symbols.
-- [ ] Preserve explicit Kotlin name precedence and validate effective names
+- [x] Preserve explicit Kotlin name precedence and validate effective names
   and path collisions before writing output.
-- [ ] Compare full JVM and Rust trees and run the renamed API through host
+- [x] Compare full JVM and Rust trees and run the renamed API through host
   JNI, offline Robolectric and both Android ABI link checks.
 
 ## Deferred Android/Kotlin parity
 
-- [ ] Complete A2 with custom Kotlin name rules, escaped identifiers, duplicate
-  type disambiguation, Markdown and platform documentation, structured
-  property descriptions, and broader property and constant forms.
+- [ ] Complete A2 with escaped identifiers, duplicate type disambiguation,
+  Markdown and platform documentation, structured property descriptions, and
+  broader property and constant forms.
 - [ ] A3: String/blob, nullable/boxed values, aliases, enums, structs/defaults/
   field constructors, collections, Date/Duration/Locale and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
@@ -301,3 +301,17 @@ Keep later-stage items open until their broader acceptance gates pass.
   tests and 53 Python tests passed. All 318 templates and 41 render fixtures
   matched. Both C++ routes preserved 1,878 smoke and 1,160 functional outputs
   and the two expected strict-validation failures.
+- A2e release checks on clean `561485e2c` matched 1,149 files across 18
+  comparisons with the live JVM. The new cases used the upstream Kotlin
+  properties file and custom rules with escaped keys, duplicate assignments,
+  continuations, CR and CRLF endings, and explicit aliases. Rule changes
+  preserved C++ bytes. The configured Rust generator reproduced the same
+  tree with an empty `PATH`. All 85 rejection cases preserved both output
+  trees. [A2e release evidence](tools/android-kotlin-oracle/results/a2e-evidence.json)
+- The configured bindings passed host JNI and offline Robolectric for both
+  generators, bringing the offline total to 40 tests per generator. Both
+  native NDK r24 API 24 libraries linked with matching JNI exports for
+  `arm64-v8a` and `x86_64`. Formatting, all-target Clippy, 176 Rust tests and
+  53 Python tests passed. All 318 templates and 41 render fixtures matched.
+  Both C++ generation paths matched 1,878 smoke and 1,160 functional files
+  and preserved the two expected strict validation failures.
