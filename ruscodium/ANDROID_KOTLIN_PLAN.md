@@ -367,6 +367,68 @@ regression gates and an independent Sol 6.1 xhigh review before marking A2f
 complete. General escaped output and duplicate type disambiguation remain
 future A2 work.
 
+### A2g: structured static scalar property documentation
+
+At the completed A2f baseline `583fe30c4`, extend documentation only on the
+already supported public, uncached static scalar properties. Admit the
+property-level `@value`, `@description`, `@get` and `@set` blocks, with a
+nonempty `@value` required whenever any structured property block is present.
+Each allowed tag may occur once, has no bracketed argument, begins a comment
+line and carries nonempty plain prose on that line. Continuation lines use the
+existing plain-documentation whitespace, spacing and markup restrictions.
+Do not combine leading property prose with structured blocks. Retain the
+existing ordinary property and attached accessor prose forms.
+
+Reject `@set` on a read-only property and an accessor documented both by its
+property-level block and its own attached prose. Reject unknown, repeated,
+empty or parameterized block tags and structured blocks on attached accessor
+comments. Preserve the existing rejection of Markdown, references, platform
+directives, suppression, unsafe delimiters and unsupported whitespace across
+every admitted block. Keep all existing class, method, parameter, return and
+constant documentation rules and all scalar, declaration, naming, annotation
+and collision guards. Valid upstream forms outside this bounded contract
+remain unsupported diagnostics before any output write.
+
+Reuse the canonical adapter's property comment projection: `@value` supplies
+the getter return and setter parameter comments, `@get` and `@set` supply the
+accessor descriptions, and `@description` remains the property's additional
+description. Render the original Kotlin, JNI and C++ Mustache files unchanged.
+The upstream static Kotlin template renders accessor functions: it includes
+value and accessor text, including an empty description line when only value
+text exists, but omits the additional `@description`. The C++ accessor comments
+include that additional description. Preserve these independently observed
+upstream behaviors instead of changing templates or synthesizing Kotlin prose.
+
+Extend the whole-output live JVM oracle with default-accessor mutable
+properties, explicit getter/setter lists, read-only properties, integer and
+Boolean values, property-level accessor blocks, and attached accessor prose.
+Include `@value` alone and `@value` with only `@description`, multiline and
+block comments, LF/CRLF equivalents, explicit Kotlin accessor aliases and a
+custom parameter naming rule so setter `@param` uses the actual emitted name.
+Mutate value, accessor and additional-description text independently and assert
+the matching Kotlin/C++ changes or upstream omissions. Compare every MAIN and
+COMMON path, source set and byte, including accompanying C++ and the complete
+common runtime; expected files remain verifier inputs only.
+
+Compile every generated Kotlin and JNI/C++ source. Execute property reads and
+writes through host JNI with `-Xcheck:jni` and offline Robolectric for both
+generators; link the native result for NDK r24 `arm64-v8a` and `x86_64` at API
+24 and check the accessor exports. Retain the original scalar functional suite
+and all prior oracle cases. Add mixed-input no-write rejections for every new
+documentation guard and retain all earlier negative cases. Pass the existing
+Rust/Python, template and C++ regression gates and an independent Sol 6.1 xhigh
+review, then record fresh A2g evidence and the tested capability statement.
+Commit this plan and the unchecked task list before implementation.
+
+Duplicate type disambiguation remains deferred. Upstream
+`KotlinNameResolver.buildDuplicateNames()` groups emitted nested type names
+across packages, and its results qualify non-basic type references and suppress
+their imports. The current top-level static scalar API reaches neither path;
+duplicate simple class names in distinct packages do not themselves need
+qualification. Implement and verify the actual disambiguation with the first
+accepted named type references in A3/A4, retaining current emitted-path and
+same-package collision guards in the meantime.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at

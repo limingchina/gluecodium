@@ -202,11 +202,49 @@ Keep later-stage items open until their broader acceptance gates pass.
   independent Sol 6.1 xhigh review, record fresh A2f evidence and update the
   tested capability statement before claiming completion.
 
+## A2g structured static scalar property documentation
+
+- [ ] Commit the A2g plan and this unchecked task list before implementation;
+  retain the requested Terra 6.1 xhigh implementation and independent Sol 6.1
+  xhigh review roles and the unchanged production Mustache templates.
+- [ ] Admit only property-level `@value`, `@description`, `@get` and `@set`
+  blocks on the existing static scalar properties, with a required nonempty
+  `@value`, no leading property prose, and one nonempty plain-prose block per
+  unparameterized tag. Preserve the existing ordinary property/accessor prose.
+- [ ] Validate retained source before adapter projection can discard tags:
+  reject unknown, repeated or empty blocks, missing values, read-only setter
+  blocks, attached-accessor structured blocks and duplicate block/attached
+  accessor descriptions. Apply existing markup, platform, suppression,
+  delimiter and whitespace restrictions to every admitted description.
+- [ ] Reuse canonical property/accessor comments and render the original
+  templates. Match getter `@return`, setter `@param`, accessor descriptions,
+  C++ additional descriptions and the upstream static Kotlin omission of
+  `@description`, including its empty description-line behavior.
+- [ ] Compare complete JVM and Rust MAIN/COMMON trees, including accompanying
+  C++ and common runtime, for mutable/default/explicit/read-only accessors,
+  integer/Boolean properties, property blocks and attached accessor prose,
+  `@value` alone or with `@description` but no accessor descriptions,
+  multiline/block comments, LF/CRLF equivalents, explicit aliases and setter
+  parameter rules. Mutate value, accessor and additional text independently
+  and verify the matching output changes and expected upstream omissions.
+- [ ] Compile all emitted Kotlin and JNI/C++, execute reads/writes through
+  host JNI and offline Robolectric for both generators, and link both Android
+  API 24 ABIs with checked accessor exports. Retain the original scalar
+  functional tests and all previous acceptance cases.
+- [ ] Verify mixed-input no-write failures for every new documentation guard
+  and retain all previous negative cases. Pass formatting, offline all-target
+  Clippy, Rust/Python tests, release build, live template checks and the
+  retained C++ comparisons. Complete independent Sol 6.1 xhigh review, record
+  fresh A2g evidence and update the tested capability statement before claiming
+  completion.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with broader escaped identifiers, duplicate type disambiguation,
-  Markdown and platform documentation, structured property descriptions, and
-  broader property and constant forms.
+  Markdown and platform documentation, property documentation beyond A2g,
+  and broader property and constant forms. Duplicate type disambiguation needs
+  named type-reference coverage in A3/A4; scalar signatures do not reach its
+  qualification/import behavior.
 - [ ] A3: String/blob, nullable/boxed values, aliases, enums, structs/defaults/
   field constructors, collections, Date/Duration/Locale and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
