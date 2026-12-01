@@ -157,11 +157,13 @@ impl PreparedRenderer {
         &mut self,
         target: native_android::Target,
         base_package: Vec<String>,
+        name_rules: BTreeMap<String, String>,
     ) -> Result<(), String> {
         self.native_android = Some(native_android::Resolver::new(
             &self.graph,
             target,
             base_package,
+            name_rules,
         )?);
         Ok(())
     }

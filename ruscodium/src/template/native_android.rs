@@ -14,6 +14,7 @@ pub(crate) enum Target {
 pub(crate) struct Resolver {
     pub target: Target,
     pub base_package: Vec<String>,
+    name_rules: BTreeMap<String, String>,
     overloaded: BTreeSet<String>,
     accessors: BTreeMap<String, String>,
 }
@@ -61,25 +62,15 @@ fn explicit_name(g: &Graph, v: &Value) -> Result<Option<String>, String> {
         .and_then(Value::as_str)
         .map(str::to_owned))
 }
-pub(crate) fn effective_class_name(g: &Graph, v: &Value) -> Result<String, String> {
+pub(crate) fn effective_class_name(
+    g: &Graph,
+    v: &Value,
+    rules: &BTreeMap<String, String>,
+) -> Result<String, String> {
     match explicit_name(g, v)? {
         Some(name) => Ok(name),
-        None => rule(&source_name(g, v)?, true),
+        None => native_cpp::cpp_rule_name(rules, "type", &source_name(g, v)?, false),
     }
-}
-fn rule(s: &str, upper: bool) -> Result<String, String> {
-    let key = if upper { "type" } else { "method" };
-    let mut rules = BTreeMap::new();
-    rules.insert(
-        key.to_owned(),
-        if upper {
-            "UpperCamelCase"
-        } else {
-            "lowerCamelCase"
-        }
-        .to_owned(),
-    );
-    native_cpp::cpp_rule_name(&rules, key, s, false)
 }
 fn mangle(s: &str) -> String {
     s.replace('_', "_1")
@@ -127,10 +118,12 @@ impl Resolver {
         g: &Graph,
         target: Target,
         base_package: Vec<String>,
+        name_rules: BTreeMap<String, String>,
     ) -> Result<Self, String> {
         let mut result = Self {
             target,
             base_package,
+            name_rules,
             overloaded: BTreeSet::new(),
             accessors: BTreeMap::new(),
         };
@@ -183,10 +176,8 @@ impl Resolver {
         let typ = get(g, &get(g, v, "typeRef")?, "type")?;
         let id = get(g, &typ, "typeId")?;
         let boolean = id.get("name").and_then(Value::as_str) == Some("BOOLEAN");
-        let mut rules = BTreeMap::new();
-        rules.insert(mode.to_owned(), "lowerCamelCase".to_owned());
         native_cpp::cpp_rule_name(
-            &rules,
+            &self.name_rules,
             mode,
             &source_name(g, v)?,
             boolean && mode == "getter",
@@ -269,7 +260,7 @@ impl Resolver {
                 Ok(self.basic(id)?.to_owned())
             }
             "LimeClass" => {
-                let n = effective_class_name(g, v)?;
+                let n = effective_class_name(g, v, &self.name_rules)?;
                 if matches!(self.target, Target::Kotlin) {
                     return Ok(n);
                 }
@@ -296,19 +287,38 @@ impl Resolver {
                 } else {
                     match explicit_name(g, v)? {
                         Some(n) => Ok(n),
-                        None => rule(&source_name(g, v)?, false),
+                        None => native_cpp::cpp_rule_name(
+                            &self.name_rules,
+                            "method",
+                            &source_name(g, v)?,
+                            false,
+                        ),
                     }
                 }
             }
             "LimeParameter" => match explicit_name(g, v)? {
                 Some(n) => Ok(n),
-                None => rule(&source_name(g, v)?, false),
+                None => native_cpp::cpp_rule_name(
+                    &self.name_rules,
+                    "parameter",
+                    &source_name(g, v)?,
+                    false,
+                ),
             },
-            "LimeProperty" => rule(&source_name(g, v)?, false),
+            "LimeProperty" => {
+                let typ = get(g, &get(g, v, "typeRef")?, "type")?;
+                let id = get(g, &typ, "typeId")?;
+                native_cpp::cpp_rule_name(
+                    &self.name_rules,
+                    "property",
+                    &source_name(g, v)?,
+                    id.get("name").and_then(Value::as_str) == Some("BOOLEAN"),
+                )
+            }
             "LimeConstant" => match explicit_name(g, v)? {
                 Some(n) => Ok(n),
                 None => native_cpp::cpp_rule_name(
-                    &BTreeMap::new(),
+                    &self.name_rules,
                     "constant",
                     &source_name(g, v)?,
                     false,

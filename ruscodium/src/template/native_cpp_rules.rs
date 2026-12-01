@@ -15,32 +15,39 @@ const DEFAULTS: &[(&str, &str)] = &[
 ];
 /// Parse a Java .properties file, including continuations and escaped Unicode.
 pub fn parse_cpp_properties(input: &str) -> Result<BTreeMap<String, String>, String> {
+    let result = parse_properties(input)?;
+    validate(&result)?;
+    Ok(result)
+}
+
+/// Decode Java properties syntax; callers choose the input character encoding.
+pub(crate) fn parse_properties(input: &str) -> Result<BTreeMap<String, String>, String> {
     let mut lines = Vec::new();
     let mut pending = String::new();
-    let mut continued = false;
-    for line in input.lines() {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let line = if continued {
-            line.trim_start_matches([' ', '\t', '\x0c'])
-        } else {
-            line
-        };
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    for line in normalized.split('\n') {
+        let line = line.trim_start_matches([' ', '\t', '\x0c']);
+        // A continuation that contributes no characters can still be
+        // followed by a comment at the start of the logical line.
+        if pending.is_empty() && (line.is_empty() || line.starts_with('#') || line.starts_with('!'))
+        {
+            continue;
+        }
         pending.push_str(line);
         let slashes = pending.chars().rev().take_while(|c| *c == '\\').count();
-        continued = slashes % 2 == 1;
-        if continued {
+        if slashes % 2 == 1 {
             pending.pop();
         } else {
             lines.push(std::mem::take(&mut pending));
         }
     }
-    if continued || !pending.is_empty() {
+    if !pending.is_empty() {
         lines.push(pending);
     }
     let mut result = BTreeMap::new();
     for line in lines {
         let s = line.trim_start_matches([' ', '\t', '\x0c']);
-        if s.is_empty() || s.starts_with('#') || s.starts_with('!') {
+        if s.is_empty() {
             continue;
         }
         let mut escaped = false;
@@ -64,7 +71,6 @@ pub fn parse_cpp_properties(input: &str) -> Result<BTreeMap<String, String>, Str
         value = value.trim_start_matches([' ', '\t', '\x0c']);
         result.insert(key, unescape(value)?);
     }
-    validate(&result)?;
     Ok(result)
 }
 fn unescape(input: &str) -> Result<String, String> {
@@ -79,7 +85,7 @@ fn unescape(input: &str) -> Result<String, String> {
                 Some('f') => '\x0c',
                 Some('u') => {
                     let digits: String = chars.by_ref().take(4).collect();
-                    if digits.len() != 4 {
+                    if digits.len() != 4 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
                         return Err("invalid properties Unicode escape".into());
                     }
                     units.push(

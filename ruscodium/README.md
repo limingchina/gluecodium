@@ -111,8 +111,14 @@ static function, parameter, explicit property accessor or class constant.
 The new name preserves its spelling, including case and underscores. JNI
 uses the corresponding JVM name and C++ generation uses the original LIME
 name. The annotation accepts one string containing an unescaped ASCII
-Kotlin identifier. Name-rule files and other Kotlin attribute values remain
-outside the current scope.
+Kotlin identifier.
+
+Pass `--kotlin-name-rules FILE` to overlay a Java properties file on the
+upstream Kotlin naming defaults. The supported formats are
+`UpperCamelCase`, `lowerCamelCase`, `UPPER_SNAKE_CASE`, and
+`lower_snake_case`. Properties such as `type.suffix`,
+`parameter.prefix`, and `getter.prefix.boolean` configure affixes.
+Explicit `@Kotlin` names take precedence over the file.
 
 ```json
 {

@@ -53,7 +53,7 @@ fn run() -> Result<(), String> {
         let a = &args[i];
         match a.as_str() {
             "-h" | "-help" | "--help" => {
-                println!("ruscodium 0.1.0\nUsage: ruscodium -input PATH [-input PATH] [-auxinput PATH] [-validate | --syntax-only | -generators json|cpp -output DIR]\n       ruscodium render --templates DIR --request FILE [--output FILE]\n       ruscodium generate-cpp --job FILE --templates DIR --output DIR\n       ruscodium compile-cpp --input PATH [--auxinput PATH] --templates DIR --output DIR [--options FILE]\n       ruscodium compile-android-kotlin --input PATH --templates DIR --output DIR [--common-output DIR] [--options FILE]\nOptions: --help --version --input --auxinput --output --validate --syntax-only --model --generators\nRun 'ruscodium render --help' for the experimental template renderer.");
+                println!("ruscodium 0.1.0\nUsage: ruscodium -input PATH [-input PATH] [-auxinput PATH] [-validate | --syntax-only | -generators json|cpp -output DIR]\n       ruscodium render --templates DIR --request FILE [--output FILE]\n       ruscodium generate-cpp --job FILE --templates DIR --output DIR\n       ruscodium compile-cpp --input PATH [--auxinput PATH] --templates DIR --output DIR [--options FILE]\n       ruscodium compile-android-kotlin --input PATH --templates DIR --output DIR [--common-output DIR] [--options FILE] [--kotlin-name-rules PATH]\nOptions: --help --version --input --auxinput --output --validate --syntax-only --model --generators\nRun 'ruscodium render --help' for the experimental template renderer.");
                 return Ok(());
             }
             "--version" | "-version" => {
@@ -126,16 +126,22 @@ fn run() -> Result<(), String> {
 
 fn compile_android_kotlin_cli() -> Result<(), String> {
     let mut inputs = Vec::new();
-    let (mut templates, mut output, mut common_output, mut options) = (None, None, None, None);
+    let (mut templates, mut output, mut common_output, mut options, mut kotlin_name_rules) =
+        (None, None, None, None, None);
     let mut args = env::args().skip(2);
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
-            println!("Usage: ruscodium compile-android-kotlin --input PATH [--input PATH] --templates DIR --output DIR [--common-output DIR] [--options FILE]");
+            println!("Usage: ruscodium compile-android-kotlin --input PATH [--input PATH] --templates DIR --output DIR [--common-output DIR] [--options FILE] [--kotlin-name-rules PATH]");
             return Ok(());
         }
         if !matches!(
             arg.as_str(),
-            "--input" | "--templates" | "--output" | "--common-output" | "--options"
+            "--input"
+                | "--templates"
+                | "--output"
+                | "--common-output"
+                | "--options"
+                | "--kotlin-name-rules"
         ) {
             return Err(format!("unknown compile-android-kotlin option: {arg}"));
         }
@@ -152,6 +158,7 @@ fn compile_android_kotlin_cli() -> Result<(), String> {
             "--templates" => &mut templates,
             "--output" => &mut output,
             "--common-output" => &mut common_output,
+            "--kotlin-name-rules" => &mut kotlin_name_rules,
             _ => &mut options,
         };
         if slot.replace(value).is_some() {
@@ -164,7 +171,7 @@ fn compile_android_kotlin_cli() -> Result<(), String> {
     let templates = templates.ok_or("compile-android-kotlin requires --templates")?;
     let output = output.ok_or("compile-android-kotlin requires --output")?;
     let common_output = common_output.unwrap_or_else(|| output.clone());
-    let options = if let Some(path) = options {
+    let mut options: ruscodium::android_kotlin::Options = if let Some(path) = options {
         let bytes = fs::read(path).map_err(|e| format!("options: {e}"))?;
         if bytes.len() > 1024 * 1024 {
             return Err("options exceed size limit".into());
@@ -173,6 +180,13 @@ fn compile_android_kotlin_cli() -> Result<(), String> {
     } else {
         ruscodium::android_kotlin::Options::default()
     };
+    if let Some(path) = kotlin_name_rules {
+        let bytes = fs::read(path).map_err(|e| format!("Kotlin name rules: {e}"))?;
+        if bytes.len() > 1024 * 1024 {
+            return Err("Kotlin name rules exceed size limit".into());
+        }
+        options.name_rules = ruscodium::android_kotlin::parse_name_rules(&bytes)?;
+    }
     let model = ruscodium::load(&inputs, &[])?;
     let files = ruscodium::android_kotlin::generate(&model, templates, &options)?;
     let (main, common): (Vec<_>, Vec<_>) = files

@@ -21,6 +21,9 @@ pub struct Options {
     pub cpp_internal_namespace: Vec<String>,
     #[serde(default)]
     pub copyright_header: Option<String>,
+    /// Kotlin naming overrides, using the upstream property keys.
+    #[serde(skip)]
+    pub name_rules: BTreeMap<String, String>,
 }
 fn default_package() -> Vec<String> {
     vec!["com".into(), "example".into()]
@@ -35,8 +38,58 @@ impl Default for Options {
             cpp_root_namespace: vec![],
             cpp_internal_namespace: vec![],
             copyright_header: None,
+            name_rules: BTreeMap::new(),
         }
     }
+}
+const KOTLIN_DEFAULTS: &[(&str, &str)] = &[
+    ("field", "lowerCamelCase"),
+    ("parameter", "lowerCamelCase"),
+    ("constant", "UPPER_SNAKE_CASE"),
+    ("enumerator", "UPPER_SNAKE_CASE"),
+    ("method", "lowerCamelCase"),
+    ("setter", "lowerCamelCase"),
+    ("setter.prefix", "set"),
+    ("getter", "lowerCamelCase"),
+    ("getter.prefix", "get"),
+    ("getter.prefix.boolean", "is"),
+    ("property", "lowerCamelCase"),
+    ("property.prefix.boolean", "is"),
+    ("type", "UpperCamelCase"),
+    ("error", "UpperCamelCase"),
+    ("error.suffix", "Exception"),
+];
+
+/// Parse Java Properties.load(InputStream), which decodes bytes as ISO-8859-1.
+pub fn parse_name_rules(bytes: &[u8]) -> Result<BTreeMap<String, String>, String> {
+    let input: String = bytes.iter().map(|&b| char::from(b)).collect();
+    let rules = crate::template::native_cpp::parse_properties(&input)?;
+    effective_rules(&rules)?;
+    Ok(rules)
+}
+
+fn effective_rules(
+    overrides: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut rules: BTreeMap<String, String> = KOTLIN_DEFAULTS
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    rules.extend(overrides.clone());
+    crate::template::native_cpp::validate_cpp_name_rules(&rules)?;
+    Ok(rules)
+}
+fn kotlin_name(
+    rules: &BTreeMap<String, String>,
+    category: &str,
+    input: &str,
+    boolean: bool,
+) -> Result<String, String> {
+    let result = crate::template::native_cpp::cpp_rule_name(rules, category, input, boolean)?;
+    if !kotlin_identifier(&result) {
+        return Err(format!("invalid Kotlin generated identifier {result:?}"));
+    }
+    Ok(result)
 }
 fn identifier(s: &str) -> bool {
     let mut b = s.bytes();
@@ -260,11 +313,28 @@ fn ty(t: &TypeRef, allow_void: bool) -> Result<(), String> {
     }
     Ok(())
 }
-fn kotlin_accessor(s: &str, boolean: bool, setter: bool) -> Result<String, String> {
-    let mut rules = BTreeMap::new();
-    let key = if setter { "setter" } else { "getter" };
-    rules.insert(key.to_owned(), "lowerCamelCase".to_owned());
-    crate::template::native_cpp::cpp_rule_name(&rules, key, s, boolean && !setter)
+fn safe_jni_parameter(name: &str) -> bool {
+    crate::cpp_generation::cpp_identifier(name)
+        && !jni_parameter_macros::contains(name)
+        && !constant_macro(name)
+        && !name.starts_with("__")
+        && !(name.starts_with('_') && name.as_bytes().get(1).is_some_and(u8::is_ascii_uppercase))
+        && ![
+            "nativeHandle",
+            "tag",
+            "_jenv",
+            "_jinstance",
+            "_result",
+            "int8_t",
+            "uint8_t",
+            "int16_t",
+            "uint16_t",
+            "int32_t",
+            "uint32_t",
+            "int64_t",
+            "uint64_t",
+        ]
+        .contains(&name)
 }
 // Object-like macros from <cstdint> and <jni.h> are visible before the
 // generated C++ class header in JNI translation units. Function-like macros
@@ -567,6 +637,8 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
     if options.schema != "gluecodium.android-kotlin.options" || options.version != 1 {
         return Err("unsupported Android/Kotlin options schema or version".into());
     }
+    let rules = effective_rules(&options.name_rules)?;
+    let default_rules = effective_rules(&BTreeMap::new())?;
     if options.kotlin_base_package.is_empty() {
         return Err("Kotlin base package cannot be empty".into());
     }
@@ -659,7 +731,10 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 if !crate::cpp_generation::cpp_identifier(&cpp_class_name) {
                     return Err(format!("invalid C++ class name: {cpp_class_name}"));
                 }
-                let class_name = explicit_class_name.unwrap_or_else(|| cpp_class_name.clone());
+                let class_name = match explicit_class_name {
+                    Some(n) => n,
+                    None => kotlin_name(&rules, "type", &class.name, false)?,
+                };
                 if [
                     "NativeBase",
                     "AbstractNativeList",
@@ -763,12 +838,20 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             }
                         }
                         let has_setter = member.children.is_empty() || member.children.len() == 2;
+                        if has_setter {
+                            let param_name = kotlin_name(&rules, "parameter", "value", false)?;
+                            if !safe_jni_parameter(&param_name) {
+                                return Err(format!(
+                                    "reserved setter parameter name: {param_name}"
+                                ));
+                            }
+                        }
                         for setter in [false, true] {
                             if setter && !has_setter {
                                 continue;
                             }
-                            let original =
-                                kotlin_accessor(&member.name, t.name == "Boolean", setter)?;
+                            let mode = if setter { "setter" } else { "getter" };
+                            let boolean_getter = t.name == "Boolean" && !setter;
                             let explicit_name = member
                                 .children
                                 .iter()
@@ -782,15 +865,26 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             {
                                 return Err(format!("reserved property accessor name: {n}"));
                             }
-                            let n = explicit_name.unwrap_or(original);
-                            if !kotlin_identifier(&n) || !accessor_names.insert(n.clone()) {
+                            let n = match explicit_name {
+                                Some(n) => n,
+                                None => kotlin_name(&rules, mode, &member.name, boolean_getter)?,
+                            };
+                            if (reserved_kotlin_function(&n)
+                                && n != kotlin_name(
+                                    &default_rules,
+                                    mode,
+                                    &member.name,
+                                    boolean_getter,
+                                )?)
+                                || !accessor_names.insert(n.clone())
+                            {
                                 return Err(format!("colliding property accessor: {n}"));
                             }
                             let cpp = crate::template::native_cpp::cpp_rule_name(
                                 &BTreeMap::new(),
-                                if setter { "setter" } else { "getter" },
+                                mode,
                                 &member.name,
-                                t.name == "Boolean" && !setter,
+                                boolean_getter,
                             )?;
                             if !crate::cpp_generation::cpp_identifier(&cpp)
                                 || !cpp_accessors.insert(cpp.clone())
@@ -811,7 +905,10 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         }
                         constant_literal(member)?;
                         let cpp_n = constant_name(&member.name)?;
-                        let n = kotlin_override(member)?.unwrap_or_else(|| cpp_n.clone());
+                        let n = match kotlin_override(member)? {
+                            Some(n) => n,
+                            None => kotlin_name(&rules, "constant", &member.name, false)?,
+                        };
                         if cpp_n == cpp_class_name
                             || !cpp_constants.insert(cpp_n)
                             || n == class_name
@@ -853,7 +950,10 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     {
                         return Err("only non-throwing static functions are supported".into());
                     }
-                    let method_name = explicit_method_name.unwrap_or(name(&method.name, false)?);
+                    let method_name = match explicit_method_name {
+                        Some(n) => n,
+                        None => kotlin_name(&rules, "method", &method.name, false)?,
+                    };
                     if reserved_kotlin_function(&method_name) {
                         return Err(format!("reserved function name: {method_name}"));
                     }
@@ -886,36 +986,11 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     for param in &method.params {
                         let explicit_param_name = plain(param, true)?;
                         documentation(param, false)?;
-                        let param_name = explicit_param_name.unwrap_or(name(&param.name, false)?);
-                        if !crate::cpp_generation::cpp_identifier(&param_name)
-                            || jni_parameter_macros::contains(&param_name)
-                            || constant_macro(&param_name)
-                            || param_name.starts_with("__")
-                            || param_name.starts_with('_')
-                                && param_name
-                                    .as_bytes()
-                                    .get(1)
-                                    .is_some_and(u8::is_ascii_uppercase)
-                            // The JNI template reuses these unqualified type
-                            // names when declaring subsequent parameter locals.
-                            || [
-                                "nativeHandle",
-                                "tag",
-                                "_jenv",
-                                "_jinstance",
-                                "_result",
-                                "int8_t",
-                                "uint8_t",
-                                "int16_t",
-                                "uint16_t",
-                                "int32_t",
-                                "uint32_t",
-                                "int64_t",
-                                "uint64_t",
-                            ]
-                                .contains(&param_name.as_str())
-                            || !params.insert(param_name.clone())
-                        {
+                        let param_name = match explicit_param_name {
+                            Some(n) => n,
+                            None => kotlin_name(&rules, "parameter", &param.name, false)?,
+                        };
+                        if !safe_jni_parameter(&param_name) || !params.insert(param_name.clone()) {
                             return Err(format!(
                                 "reserved or duplicate parameter name: {param_name}"
                             ));
@@ -984,6 +1059,7 @@ pub fn generate(
     use serde_json::{json, Value};
     use std::path::PathBuf;
     validate(model, options)?;
+    let rules = effective_rules(&options.name_rules)?;
     let cpp_options = cpp_adapter::Options {
         root_namespace: options.cpp_root_namespace.clone(),
         internal_namespace: options.cpp_internal_namespace.clone(),
@@ -1070,7 +1146,11 @@ pub fn generate(
                 contents,
             })
         };
-    renderer.set_android_target(Target::Kotlin, options.kotlin_base_package.clone())?;
+    renderer.set_android_target(
+        Target::Kotlin,
+        options.kotlin_base_package.clone(),
+        rules.clone(),
+    )?;
     let base_path = format!("android-kotlin/{}", full_internal.join("/"));
     for (template, path) in [
         ("KotlinNativeBase", "NativeBase.kt"),
@@ -1097,7 +1177,8 @@ pub fn generate(
             .and_then(|v| v.last())
             .and_then(Value::as_str)
             .ok_or("invalid class name")?;
-        let class_name = crate::template::native_android::effective_class_name(&graph, element)?;
+        let class_name =
+            crate::template::native_android::effective_class_name(&graph, element, &rules)?;
         let head = graph
             .property(&path, "head")?
             .ok_or("missing class package")?;
@@ -1131,7 +1212,11 @@ pub fn generate(
             contents,
         );
     }
-    renderer.set_android_target(Target::Jni, options.kotlin_base_package.clone())?;
+    renderer.set_android_target(
+        Target::Jni,
+        options.kotlin_base_package.clone(),
+        rules.clone(),
+    )?;
     let utility_data = json!({"internalNamespace":options.cpp_internal_namespace,"internalPackages":full_internal,"durationPackage":format!("{}/time",full_internal.join("/")),"platformName":"kotlin"});
     let utilities = [
         "CppProxyBase",
@@ -1190,7 +1275,8 @@ pub fn generate(
             .and_then(|v| v.last())
             .and_then(Value::as_str)
             .ok_or("invalid class name")?;
-        let class_name = crate::template::native_android::effective_class_name(&graph, element)?;
+        let class_name =
+            crate::template::native_android::effective_class_name(&graph, element, &rules)?;
         let head = graph
             .property(&path, "head")?
             .ok_or("missing class package")?;

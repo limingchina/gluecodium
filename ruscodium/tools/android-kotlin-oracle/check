@@ -97,13 +97,14 @@ class Oracle:
         compare('JVM jar templates', expected, packaged)
         return expected
 
-    def native(self, sources, main, common, options=None, **kwargs):
+    def native(self, sources, main, common, options=None, name_rules=None, **kwargs):
         inputs = [flag for source in sources for flag in ('--input', source)]
         options = ['--options', options] if options is not None else []
+        rules = ['--kotlin-name-rules', name_rules] if name_rules is not None else []
         return self.run(self.args.binary, 'compile-android-kotlin', *inputs, '--templates', TEMPLATES,
-                        '--output', main, '--common-output', common, *options, **kwargs)
+                        '--output', main, '--common-output', common, *options, *rules, **kwargs)
 
-    def reference(self, sources, main, common, options):
+    def reference(self, sources, main, common, options, name_rules=None):
         custom = []
         for key, flag in [('kotlin_base_package', '-kotlinpackage'),
                           ('kotlin_internal_package', '-kotlinintpackage'),
@@ -115,18 +116,20 @@ class Oracle:
             copyright_file = main.parent / 'copyright.txt'
             copyright_file.write_text(options['copyright_header'], encoding='utf-8')
             custom.extend(['-copyright', copyright_file])
+        if name_rules is not None:
+            custom.extend(['-kotlinnamerules', name_rules])
         inputs = [flag for source in sources for flag in ('-input', source)]
         self.run(self.java, f'-Duser.home={self.work}', '-cp', f'{self.args.jvm_lib}/*',
                  'com.here.gluecodium.Gluecodium', *inputs, '-generators', 'cpp,android-kotlin',
                  '-output', main, '-commonoutput', common, *custom)
 
-    def compare_generation(self, folder, sources, options):
+    def compare_generation(self, folder, sources, options, name_rules=None):
         option_file = folder / 'options.json'
         option_file.write_text(json.dumps(options), encoding='utf-8')
         jvm = (folder / 'jvm-main', folder / 'jvm-common')
         native = (folder / 'native-main', folder / 'native-common')
-        self.reference(sources, *jvm, options)
-        self.native(sources, *native, option_file if options != DEFAULT_OPTIONS else None)
+        self.reference(sources, *jvm, options, name_rules)
+        self.native(sources, *native, option_file if options != DEFAULT_OPTIONS else None, name_rules)
         files = {}
         for kind, expected, actual in zip(('MAIN', 'COMMON'), jvm, native):
             files[kind] = manifest(expected)
@@ -464,6 +467,96 @@ object BuildConfig {
         return {'outputs': files, 'mutated_inputs': manifest_inputs(mutated), 'mutated_outputs': mutated_files,
                 'custom_inputs': manifest_inputs(custom), 'custom_outputs': custom_files, **runtime}
 
+    def kotlin_name_rules(self):
+        folder = self.work / 'kotlin-name-rules'
+        folder.mkdir()
+        upstream = folder / 'upstream'
+        upstream.mkdir()
+        source = HERE / 'StaticMembers.lime'
+        upstream_rules = FUNCTIONAL.parent / 'namerules/input/namerules/kotlin.properties'
+        files, jvm, native = self.compare_generation(upstream, [source], DEFAULT_OPTIONS, upstream_rules)
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--kotlin-name-rules', upstream_rules, '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('Kotlin rules flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+
+        custom_rules = r'''  \
+# A comment ending with an escaped line marker \
+type : lower_snake_case
+type.prefix = bound
+type.suffix = Model
+method = UPPER_SNAKE_CASE
+method : lowerCamelCase
+method.prefix = invoke
+parameter = lower_snake_case
+parameter.prefix = p
+parameter.suffix = \u0065nd
+constant = lowerCamelCase
+constant.suffix = literal
+getter = lower_snake_case
+getter.pre\u0066ix = read\
+  _next
+getter.prefix.boolean =
+getter.suffix = out
+setter = UpperCamelCase
+setter.prefix = write
+setter.suffix = in
+unused.option = ignoré
+'''
+        variants = {}
+        for name, newline in [('custom-cr', '\r'), ('custom-crlf', '\r\n'), ('explicit-aliases', '\n')]:
+            case = folder / name
+            case.mkdir()
+            rules = case / 'kotlin.properties'
+            rules.write_bytes(custom_rules.replace('\n', newline).encode('iso-8859-1'))
+            lime = HERE / 'NamingProbe.lime' if name == 'explicit-aliases' else source
+            generated, _, output = self.compare_generation(case, [lime], DEFAULT_OPTIONS, rules)
+            variants[name] = {'rule_sha256': digest(rules.read_bytes()), 'outputs': generated}
+            if name == 'explicit-aliases':
+                kotlin_file = output[0] / 'android-kotlin/com/example/sample/renames/Renamed_Api.kt'
+                content = kotlin_file.read_text(encoding='utf-8')
+                for declaration in ('val RenamedValue', 'fun compute_value(public_arg: Int)',
+                                    'fun pick_unsigned(p_input_end: Long)', 'fun read_flag()',
+                                    'fun read_next_count_out()', 'fun WriteCountIn('):
+                    if declaration not in content:
+                        raise ValueError(f'Kotlin rule precedence did not emit {declaration!r}')
+            else:
+                for source_set in ('MAIN', 'COMMON'):
+                    expected_cpp = {p: v for p, v in files[source_set].items() if p.startswith('cpp/')}
+                    actual_cpp = {p: v for p, v in generated[source_set].items() if p.startswith('cpp/')}
+                    compare(f'{name} rules C++ {source_set}', expected_cpp, actual_cpp)
+                kotlin_file = output[0] / 'android-kotlin/com/example/sample/members/bound_static_members_model.kt'
+                content = kotlin_file.read_text(encoding='utf-8')
+                for declaration in ('fun _is_ready_out()', 'fun read_next_count_out()',
+                                    'fun invokeIsSame(p_left_end: Int, p_right_end: Int)',
+                                    'val enabledDefaultLiteral'):
+                    if declaration not in content:
+                        raise ValueError(f'custom Kotlin rules did not emit {declaration!r}')
+            if name != 'custom-crlf':
+                kotlin = sorted(path for root in output for path in root.rglob('*.kt'))
+                self.compile_kotlin(case / 'classes', kotlin)
+        for source_set in ('MAIN', 'COMMON'):
+            compare(f'rule line endings {source_set}', variants['custom-cr']['outputs'][source_set],
+                    variants['custom-crlf']['outputs'][source_set])
+
+        consumer = folder / 'StaticMembersConsumer.kt'
+        consumer.write_text((HERE / consumer.name).read_text(encoding='utf-8')
+                            .replace('members.ConstantsOnly', 'members.CONSTANTS_ONLY_XKOTLIN as ConstantsOnly')
+                            .replace('members.PropertyOnly', 'members.PROPERTY_ONLY_XKOTLIN as PropertyOnly')
+                            .replace('members.StaticMembers as Api', 'members.STATIC_MEMBERS_XKOTLIN as Api')
+                            .replace('Api.isSame(', 'Api.is_same('), encoding='utf-8')
+        prefix = 'Java_com_example_sample_members_STATIC_1MEMBERS_1XKOTLIN_'
+        exports = {prefix + name for name in ('getCount', 'setCount', 'isIsReady', 'setIsReady',
+                                              'getFixedOffset', 'getThreshold', 'setThreshold',
+                                              'getBits', 'setBits', 'is_1same')}
+        exports.add('Java_com_example_sample_members_PROPERTY_1ONLY_1XKOTLIN_getTemperature')
+        runtime = self.binding_runtime(folder, jvm, native, consumer, HERE / 'static_members.cpp', exports)
+        print('Kotlin naming rules: all four output trees match, JNI calls pass, and both Android links pass',
+              flush=True)
+        return {'upstream_rules': file_hashes([upstream_rules], REPO),
+                'consumer_sha256': digest(consumer.read_bytes()), 'outputs': files, 'variants': variants,
+                **runtime}
+
     def binding_runtime(self, folder, jvm, native, consumer, handwritten_source, exports):
         robolectric_sources = []
         if self.robolectric_jars:
@@ -652,6 +745,44 @@ class AccessorCollision {
         }
         compare('class and package collision MAIN unchanged', expected, manifest(main))
         compare('class and package collision COMMON unchanged', expected, manifest(common))
+        control = folder / 'RuleControl.lime'
+        control.write_text('package sample.control\nclass RuleControl { static fun enabled(): Boolean }\n',
+                           encoding='utf-8')
+        rules_file = folder / 'kotlin.properties'
+        rule_cases = [
+            ('invalid Kotlin naming format', 'type=lowercamel\n', 'class Rejected { static fun test(): Int }',
+             'format|rule'),
+            ('malformed Kotlin naming escape', 'type.prefix=\\u12x4\n', 'class Rejected { static fun test(): Int }',
+             'unicode|escape|rule'),
+            ('signed Kotlin naming escape', 'type.prefix=\\u+041\n', 'class Rejected { static fun test(): Int }',
+             'unicode|escape|rule'),
+            ('rule produces invalid class name', 'type.prefix=../\n', 'class Rejected { static fun test(): Int }',
+             'name|identifier|prefix|rule'),
+            ('rule produces JNI parameter macro', 'parameter=UPPER_SNAKE_CASE\n',
+             'class Rejected { static fun test(einval: Int): Int }', 'parameter|macro|reserved'),
+            ('rule produces setter parameter macro', 'parameter=lower_snake_case\nparameter.prefix=si\n',
+             'class Rejected {\nstatic property count: Int\n}', 'setter parameter'),
+            ('rule produces reserved accessor', 'getter.prefix=dispose\n',
+             'class Rejected {\nstatic property native_handle: Long { get }\n}', 'accessor|reserved|colli'),
+            ('rule collides with explicit accessor name', 'getter=lower_snake_case\ngetter.prefix=read\n',
+             'class Rejected {\nstatic property count: Int { get }\n@Kotlin("read_count") static fun test(): Int\n}',
+             'accessor|colli'),
+            ('rule collides with widened explicit overload', 'method=lower_snake_case\n',
+             'class Rejected {\n@Kotlin("do_read") static fun test(value: UByte): Int\nstatic fun doRead(value: Short): Int\n}',
+             'signature|overload|colli'),
+        ]
+        for name, rules, declaration, error in rule_cases:
+            rules_file.write_text(rules, encoding='ascii')
+            source.write_text(f'package sample.rejected\n{declaration}\n', encoding='utf-8')
+            outcome = self.native([control, source], main, common, name_rules=rules_file, failure=error)
+            outcomes[name] = {'inputs': file_hashes([source, rules_file], folder), 'diagnostic': outcome.strip()}
+            compare(f'{name} MAIN unchanged', expected, manifest(main))
+            compare(f'{name} COMMON unchanged', expected, manifest(common))
+        outcome = self.native([control], main, common, name_rules=folder / 'missing.properties',
+                              failure='No such file|does not exist').strip()
+        outcomes['missing Kotlin name rules file'] = {'diagnostic': outcome}
+        compare('missing rules MAIN unchanged', expected, manifest(main))
+        compare('missing rules COMMON unchanged', expected, manifest(common))
         option_file = folder / 'options.json'
         option_file.write_text(json.dumps({**DEFAULT_OPTIONS, 'kotlin_internal_package': ['sample', 'rejected']}),
                                encoding='utf-8')
@@ -750,6 +881,7 @@ def main(args, work):
         'static_functional': oracle.static_functional(),
         'static_members': oracle.static_members(),
         'explicit_kotlin_names': oracle.explicit_names(),
+        'kotlin_name_rules': oracle.kotlin_name_rules(),
         'static_member_reference_failures': oracle.static_member_reference_failures(),
         'widened_reference_collision': oracle.widened_reference_collision(),
         'negative': oracle.negatives(original),
