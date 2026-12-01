@@ -32,6 +32,11 @@ fn properties_are_latin1_with_java_lines_comments_and_escapes() {
     assert_eq!(rules["unknown"], "ignored");
     assert!(parse_name_rules(b"type=wrong").is_err());
     assert!(parse_name_rules(b"type=\\u00XX").is_err());
+    let continued_to_eof = parse_name_rules(b"=previous\n\\\n").unwrap();
+    assert_eq!(continued_to_eof[""], "");
+    for input in [b"=previous\r\n\\\r\n".as_slice(), b"=previous\n\\\n\n"] {
+        assert_eq!(parse_name_rules(input).unwrap()[""], "previous");
+    }
     let fixture =
         std::fs::read(root().join("functional-tests/namerules/input/namerules/kotlin.properties"))
             .unwrap();

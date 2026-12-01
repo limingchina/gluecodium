@@ -25,7 +25,8 @@ pub(crate) fn parse_properties(input: &str) -> Result<BTreeMap<String, String>, 
     let mut lines = Vec::new();
     let mut pending = String::new();
     let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
-    for line in normalized.split('\n') {
+    let mut physical_lines = normalized.split_terminator('\n').peekable();
+    while let Some(line) = physical_lines.next() {
         let line = line.trim_start_matches([' ', '\t', '\x0c']);
         // A continuation that contributes no characters can still be
         // followed by a comment at the start of the logical line.
@@ -37,19 +38,17 @@ pub(crate) fn parse_properties(input: &str) -> Result<BTreeMap<String, String>, 
         let slashes = pending.chars().rev().take_while(|c| *c == '\\').count();
         if slashes % 2 == 1 {
             pending.pop();
-        } else {
-            lines.push(std::mem::take(&mut pending));
+            // Java reads past the LF in CRLF before observing EOF, so an
+            // empty logical line in that case contributes no property.
+            if physical_lines.peek().is_some() || (pending.is_empty() && input.ends_with("\r\n")) {
+                continue;
+            }
         }
-    }
-    if !pending.is_empty() {
-        lines.push(pending);
+        lines.push(std::mem::take(&mut pending));
     }
     let mut result = BTreeMap::new();
     for line in lines {
         let s = line.trim_start_matches([' ', '\t', '\x0c']);
-        if s.is_empty() {
-            continue;
-        }
         let mut escaped = false;
         let mut end = s.len();
         for (i, c) in s.char_indices() {
