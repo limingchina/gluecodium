@@ -166,6 +166,13 @@ fn kotlin_override(d: &Decl) -> Result<Option<String>, String> {
         return Err("unsupported annotations".into());
     }
     let a = &d.annotations[0];
+    if a.raw.contains('`')
+        && crate::lex("annotation", &a.raw)?
+            .iter()
+            .any(|token| token.kind == "id" && token.text.starts_with('`'))
+    {
+        return Err("unsupported quoted annotation name or key".into());
+    }
     if a.name != "Kotlin" || a.values.len() != 1 || a.raw.contains('[') {
         return Err("unsupported annotations".into());
     }
@@ -701,7 +708,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
         if file.auxiliary {
             return Err("unsupported auxiliary input".into());
         }
-        if file.contains_quoted_identifiers {
+        if file.contains_unsafe_quoted_identifiers {
             return Err(format!(
                 "{}: Android/Kotlin: unsupported quoted identifier",
                 file.path
@@ -1356,11 +1363,58 @@ mod tests {
 
     fn check(source: &str) -> Result<(), String> {
         let text = format!("package sample\n{source}\n");
+        check_file(&text)
+    }
+
+    fn check_file(text: &str) -> Result<(), String> {
         let model = Model {
             schema_version: 1,
-            files: vec![parse("test.lime", &text, false)?],
+            files: vec![parse("test.lime", text, false)?],
         };
         validate(&model, &Options::default())
+    }
+
+    #[test]
+    fn quoted_source_names_keep_existing_validation_and_metadata_rules() {
+        let source = r#"package `sample`.`quoted`
+class `class` {
+    @Kotlin("do_read") static fun `fun`(@Kotlin("value_arg") `null`: Int): Int
+    @Kotlin("do_read") static fun `fun`(@Kotlin("value_arg") `null`: Long): Long
+    static property `property`: Int
+    const `const`: Int = 7
+}"#;
+        check_file(source).unwrap();
+        for source in [
+            "package `sample.quoted`\nclass A {}",
+            "package sample\nimport `sample.other`\nclass A {}",
+            "package sample\nclass `_Name` {}",
+            "package sample\nclass `Bad Name` {}",
+            "package sample\nclass `Éclair` {}",
+            "package sample\nclass `a-b` {}",
+            "package sample\n@`Kotlin`(\"Renamed\") class A {}",
+            "package sample\n@Kotlin(`Name`=\"Renamed\") class A {}",
+            "package sample\nclass A { static fun f(value: `Int`): Int }",
+            "package sample\nclass A { @Kotlin(\"class\") static fun `fun`() }",
+            "package sample\nclass A { static fun `delete`() }",
+            "package sample\nclass A { static fun f(`a`: Int, `ja`: Int) }",
+            "package sample\nclass A { @Kotlin(\"same\") static fun `a`(v: UByte) @Kotlin(\"same\") static fun `b`(v: Short) }",
+        ] {
+            assert!(check_file(source).is_err(), "accepted {source}");
+        }
+    }
+
+    #[test]
+    fn quoted_token_provenance_is_not_serialized() {
+        let file = parse("test.lime", "package `sample.quoted`\nclass A {}", false).unwrap();
+        assert!(file.contains_quoted_identifiers);
+        assert!(file.contains_unsafe_quoted_identifiers);
+        let json = serde_json::to_value(&file).unwrap();
+        assert!(json.get("contains_quoted_identifiers").is_none());
+        assert!(json.get("contains_unsafe_quoted_identifiers").is_none());
+        let safe = parse("test.lime", "package `sample`.`quoted`\nclass A {}", false).unwrap();
+        assert!(safe.contains_quoted_identifiers);
+        assert!(!safe.contains_unsafe_quoted_identifiers);
+        assert_eq!(safe.package, file.package);
     }
 
     #[test]

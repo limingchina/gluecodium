@@ -557,6 +557,57 @@ unused.option = ignoré
                 'consumer_sha256': digest(consumer.read_bytes()), 'outputs': files, 'variants': variants,
                 **runtime}
 
+    def quoted_names(self):
+        folder = self.work / 'quoted-identifiers'
+        folder.mkdir()
+        source = HERE / 'QuotedNames.lime'
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+
+        mutated = folder / 'mutation'
+        mutated.mkdir()
+        changed = mutated / source.name
+        changed.write_text(source.read_text(encoding='utf-8')
+                           .replace('`property`', '`property_value`').replace('Int = 7', 'Int = 11'),
+                           encoding='utf-8')
+        rules = mutated / 'kotlin.properties'
+        rules.write_text('type.suffix=Bindings\nmethod=lower_snake_case\nmethod.prefix=call\n'
+                         'parameter.prefix=in\ngetter.prefix=read\n'
+                         'constant=lowerCamelCase\nconstant.suffix=limit\n', encoding='ascii')
+        mutated_files, _, generated = self.compare_generation(mutated, [changed], DEFAULT_OPTIONS, rules)
+        kotlin_file = generated[0] / 'android-kotlin/com/example/sample/quoted/ClassBindings.kt'
+        content = kotlin_file.read_text(encoding='utf-8')
+        for declaration in ('fun do_read(value_arg: Int)', 'fun do_read(value_arg: Long)',
+                            'fun call_throws(inBoolean: Boolean)', 'fun readPropertyValue()',
+                            'val constLimit'):
+            if declaration not in content:
+                raise ValueError(f'quoted name and rule mutation did not emit {declaration!r}')
+        kotlin = sorted(p for directory in generated for p in directory.rglob('*.kt'))
+        self.compile_kotlin(mutated / 'classes', kotlin)
+
+        ordinary = ('package `sample`.`ordinary`\n\nclass `Ordinary` {\n'
+                    '    static fun `compare`(`left`: Int, `right`: Int): Boolean\n}\n')
+        equivalents = {}
+        for spelling, text in [('quoted', ordinary), ('plain', ordinary.replace('`', ''))]:
+            case = folder / spelling
+            case.mkdir()
+            lime = case / 'Ordinary.lime'
+            lime.write_text(text, encoding='utf-8')
+            outputs, _, _ = self.compare_generation(case, [lime], DEFAULT_OPTIONS)
+            equivalents[spelling] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+        for source_set in ('MAIN', 'COMMON'):
+            compare(f'ordinary quoted and plain {source_set}', equivalents['quoted']['outputs'][source_set],
+                    equivalents['plain']['outputs'][source_set])
+
+        prefix = 'Java_com_example_sample_quoted_Class_'
+        exports = {prefix + name for name in ('do_1read__I', 'do_1read__J', 'throws', 'getProperty',
+                                              'setProperty', 'disposeNativeHandle')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'QuotedNamesConsumer.kt',
+                                       HERE / 'quoted_names.cpp', exports)
+        print('quoted identifiers: all four output trees match, JNI calls pass, and both Android links pass',
+              flush=True)
+        return {'outputs': files, 'mutated_inputs': manifest_inputs(mutated), 'mutated_outputs': mutated_files,
+                'equivalents': equivalents, **runtime}
+
     def binding_runtime(self, folder, jvm, native, consumer, handwritten_source, exports):
         robolectric_sources = []
         if self.robolectric_jars:
@@ -723,7 +774,20 @@ class AccessorCollision {
             'C++ keyword parameter': ('class Rejected { static fun test(nullptr: Int): Int }', 'identif|name|keyword|reserved'),
             'Kotlin scalar shadowing': ('class int { static fun test(v: Int): Int }', 'reserved|name|shadow'),
             'Kotlin inherited method': ('class Rejected { static fun toString(): Int }', 'method|name|reserved'),
-            'quoted class name': ('class `Rejected` { static fun test(): Int }', 'quoted|identifier'),
+            'quoted class with punctuation': ('class `Re-jected` { static fun test(): Int }', 'quoted.*identifier'),
+            'quoted class with whitespace': ('class `Rejected Name` { static fun test(): Int }', 'quoted.*identifier'),
+            'quoted class with Unicode': ('class `Rejécted` { static fun test(): Int }', 'quoted.*identifier'),
+            'quoted class with leading underscore': ('class `_Rejected` { static fun test(): Int }', 'quoted.*identifier'),
+            'quoted method with path separators': ('class Rejected { static fun `../test`(): Int }', 'quoted.*identifier'),
+            'quoted dotted import': ('import `sample.binding`\nclass Rejected { static fun test(): Int }', 'quoted.*identifier'),
+            'quoted Kotlin annotation name': ('@`Kotlin`("Renamed")\nclass Rejected { static fun test(): Int }', 'quoted.*annotat|annotat.*quoted'),
+            'quoted Kotlin annotation key': ('@Kotlin(`Name` = "Renamed")\nclass Rejected { static fun test(): Int }', 'quoted.*annotat|annotat.*quoted'),
+            'quoted Kotlin output keyword': ('class Rejected { static fun `fun`(): Int }', 'invalid Kotlin generated identifier'),
+            'quoted C++ keyword with Kotlin alias': ('class Rejected { @Kotlin("safeName") static fun `return`(): Int }', r'C\+\+ function name'),
+            'quoted Int is a reference type': ('class Rejected { static fun test(value: `Int`): Int }', 'scalar|type'),
+            'quoted JNI parameter local collision': ('class Rejected { static fun test(`value`: Int, `jvalue`: Int): Int }', 'parameter.*collision'),
+            'quoted widened overload collision': ('class Rejected {\n@Kotlin("read") static fun `fun`(v: UByte): Int\n@Kotlin("read") static fun `fun`(v: Short): Int\n}', 'signature collision'),
+            'quoted normalized class collision': ('class `class` { static fun one(): Int }\nclass Class { static fun two(): Int }', 'class name collision'),
             'JNI parameter collision': ('class Rejected { static fun test(x: Int, jx: Int): Int }', 'parameter|colli'),
             'Void parameter': ('class Rejected { static fun test(v: Void) }', 'void|type|scalar'),
         }
@@ -734,6 +798,12 @@ class AccessorCollision {
             outcomes[name] = {'sha256': digest(source.read_bytes()), 'diagnostic': outcome}
             compare(f'{name} MAIN unchanged', expected, manifest(main))
             compare(f'{name} COMMON unchanged', expected, manifest(common))
+        source.write_text('package `sample.rejected`\nclass Rejected { static fun test(): Int }\n', encoding='utf-8')
+        name = 'quoted dotted package'
+        outcome = self.native([accepted, source], main, common, failure='quoted.*identifier').strip()
+        outcomes[name] = {'sha256': digest(source.read_bytes()), 'diagnostic': outcome}
+        compare(f'{name} MAIN unchanged', expected, manifest(main))
+        compare(f'{name} COMMON unchanged', expected, manifest(common))
         child = folder / 'Child.lime'
         source.write_text('package sample.rejected\n@Kotlin("child")\nclass Rejected { static fun test(): Int }\n',
                           encoding='utf-8')
@@ -858,7 +928,8 @@ def main(args, work):
         'fixture_sha256': file_hashes([HERE / name for name in
                                        ('ScalarProbe.lime', 'Consumer.kt', 'consumer.cpp', 'StaticMembers.lime',
                                         'StaticMembersConsumer.kt', 'static_members.cpp', 'NamingProbe.lime',
-                                        'NamingConsumer.kt', 'naming_consumer.cpp', 'check',
+                                        'NamingConsumer.kt', 'naming_consumer.cpp', 'QuotedNames.lime',
+                                        'QuotedNamesConsumer.kt', 'quoted_names.cpp', 'check',
                                         'robolectric-classpath.init.gradle')], HERE),
         'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
         'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
@@ -882,6 +953,7 @@ def main(args, work):
         'static_members': oracle.static_members(),
         'explicit_kotlin_names': oracle.explicit_names(),
         'kotlin_name_rules': oracle.kotlin_name_rules(),
+        'quoted_identifiers': oracle.quoted_names(),
         'static_member_reference_failures': oracle.static_member_reference_failures(),
         'widened_reference_collision': oracle.widened_reference_collision(),
         'negative': oracle.negatives(original),

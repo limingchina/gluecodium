@@ -1,0 +1,15 @@
+package `sample`.`quoted`
+
+class `class` {
+    @Kotlin("do_read")
+    static fun `fun`(@Kotlin("value_arg") `null`: Int): Int
+
+    @Kotlin(Name = "do_read")
+    static fun `fun`(@Kotlin(Name = "value_arg") `null`: Long): Long
+
+    static fun `throws`(`Boolean`: Boolean): Boolean
+
+    static property `property`: Int
+
+    const `const`: Int = 7
+}

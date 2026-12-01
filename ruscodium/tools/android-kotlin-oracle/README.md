@@ -29,6 +29,10 @@ The naming-rule case reads the upstream functional project's properties file
 and runs the resulting scalar API. It also compares custom files with bare CR
 and CRLF line endings, continuations, escapes, duplicate properties, empty
 Boolean prefixes and explicit Kotlin aliases.
+The quoted-name case compares backticked LIME package components and scalar
+declarations, with overloads, accessors and a constant exercised through a
+Kotlin consumer. It also checks a source and naming-rule mutation and compares
+ordinary identifiers with and without backticks.
 
 Run from the repository root on Linux x86-64 with Rust, Python 3, Java 17, a
 host C++17 compiler, Android SDK API 31 and Android NDK 24.0.8215888. Build the
@@ -53,8 +57,9 @@ Hamcrest from the same directory by default. Supply standalone jars with
 `--junit-jar` and `--hamcrest-jar` when needed.
 
 After running the upstream Robolectric suite once, use its cached dependencies
-to run the original 37 scalar tests and the static-member, explicit-name and
-configured naming-rule consumers against both generators under Robolectric.
+to run the original 37 scalar tests and the static-member, explicit-name,
+configured naming-rule and quoted-name consumers against both generators
+under Robolectric.
 The oracle compiles the original scalar tests and application with a temporary
 `BuildConfig` pointing at each host library. From the repository root, set
 `FUNCTIONAL_MAVEN_LOCAL` to the Maven local repository used for the upstream

@@ -106,6 +106,12 @@ point or exponent. Kotlin's emitted `Long` literal range excludes the
 signed minimum and unsigned values above `Long.MAX_VALUE`. Static property
 calls retain the full 64-bit representation.
 
+Supported LIME declarations and package components may use backticks around
+ASCII names that start with a letter and contain only letters, digits and
+underscores. For example, `` static fun `fun`() `` can use `@Kotlin("run")`
+to produce a valid Kotlin name. The generated C++ identifier must also be
+valid. Quote each package component individually.
+
 Use `@Kotlin("name")` or `@Kotlin(Name = "name")` on a supported class,
 static function, parameter, explicit property accessor or class constant.
 The new name preserves its spelling, including case and underscores. JNI
