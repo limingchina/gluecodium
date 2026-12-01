@@ -420,6 +420,84 @@ Rust/Python, template and C++ regression gates and an independent Sol 6.1 xhigh
 review, then record fresh A2g evidence and the tested capability statement.
 Commit this plan and the unchecked task list before implementation.
 
+### A2h: bounded platform-specific scalar API documentation
+
+At the completed A2g baseline `446c15ce7`, admit inline platform selection in
+the existing plain scalar API documentation and structured property blocks.
+Support exactly the case-sensitive labels `Cpp`, `Kotlin`, `Java`, `Swift`
+and `Dart`, using `{@Kotlin Kotlin text}` or a shared list such as
+`{@Cpp @Kotlin Shared text}`. Each inline body must contain nonempty plain
+prose on the same line as its opening and closing delimiters. A shared list
+contains distinct labels separated by one ASCII space. The space after the
+final label is the delimiter, and subsequent spaces are part of the prose.
+Repeated inline sections are
+allowed, including adjacent sections and sections mixed with untagged
+prose. Preserve multiline and block source comments and LF/CRLF equivalents;
+multiline inline sections remain deferred.
+
+Apply the extension to class and constant prose, static method descriptions,
+structured and attached parameter/return prose, ordinary property and attached
+accessor prose, and A2g's `@value`, `@description`, `@get` and `@set` blocks.
+Keep the existing allowed block locations, required property `@value`,
+nonempty source bodies, duplicate-documentation rules and read-only setter
+guard. An otherwise nonempty source description may select no text for either
+or both generated targets. Documentation owned by a nonselected platform is
+valid within this bounded syntax; it must not be copied into Kotlin or C++.
+Java and Swift/Dart labels select prose only and add no corresponding backend.
+
+Inspect the retained source before adapter projection. Reject unknown or
+wrong-case labels, duplicate labels within one inline list, empty inline
+bodies, nested or unterminated inline tags, escapes, placeholders, suppression,
+and block directives outside the existing contract. Keep Markdown, references,
+unsafe comment delimiters and unsupported control/whitespace characters
+rejected even inside a section ignored by Kotlin and C++. Apply the existing
+plain-prose character restrictions to every section's text, then validate the
+assembled Kotlin and C++ projections with the existing paragraph, spacing,
+indentation and list guards. Removing platform branches can create a Markdown
+or whitespace form absent from an individual section; reject those cases
+before any output write. Retain all declaration, scalar, naming, annotation,
+signature and collision guards.
+
+Reuse the canonical adapter's ordered tagged comment sections and the existing
+native `selected_for` behavior: concatenate untagged and exactly matching
+platform sections in source order, preserving their internal whitespace, then
+trim the result as upstream `LimeComment.getFor` does. Render the original
+Kotlin, JNI and C++ Mustache templates unchanged. Target selection controls
+`hasAnyComment`; entirely nonselected class, method, property or constant
+documentation emits no target comment. When another method description or
+parameter/return remains visible, preserve the original templates' empty
+description line and bare `@param`/`@return` lines for nonselected child prose.
+Preserve the static Kotlin omission of a property's additional `@description`
+and its inclusion in the C++ accessors, selecting each target independently.
+
+Extend the whole-output live JVM oracle with every canonical single label,
+shared lists, adjacent and repeated sections, mixed common and target prose,
+and entirely Cpp-only, Kotlin-only or other-platform-only descriptions. Cover
+class and constant comments, methods and overloads, structured and attached
+parameter/return prose, properties with default/explicit/read-only accessors,
+A2g's value/additional/accessor blocks, explicit Kotlin aliases and a setter
+parameter naming rule. Include multiline comments, block comments, LF/CRLF
+equivalence and empty target projections with visible sibling documentation.
+Mutate Kotlin-only, Cpp-only and ignored-platform text independently and assert
+the exact changed or unchanged trees, including expected upstream omissions.
+Compare every MAIN and COMMON path, source set and byte, including accompanying
+C++ and the complete common runtime; expected files remain verifier inputs.
+
+Compile every generated Kotlin and JNI/C++ source. Execute the documented
+static API through host JNI with `-Xcheck:jni` and offline Robolectric for
+both generators, then link the native result for NDK r24 `arm64-v8a` and
+`x86_64` at API 24 with checked JNI exports. Retain the original scalar
+functional suite and all previous positive cases. Add mixed-input no-write
+failures for the new syntax guards, forbidden prose in ignored branches and
+unsupported projections created by concatenation; retain earlier failures,
+updating only cases deliberately admitted by A2h. Pass the existing formatting,
+offline all-target Clippy, Rust/Python tests, release build, live template and
+C++ regression gates and an independent Sol 6.1 xhigh review. Record fresh A2h
+evidence and update the tested capability statement before claiming completion.
+Commit this plan and the unchecked task list before Terra 6.1 xhigh
+implementation. Markdown/reference formatting, general platform documentation
+and non-documentation platform semantics remain separate increments.
+
 Duplicate type disambiguation remains deferred. Upstream
 `KotlinNameResolver.buildDuplicateNames()` groups emitted nested type names
 across packages, and its results qualify non-basic type references and suppress

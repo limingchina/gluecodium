@@ -238,11 +238,52 @@ Keep later-stage items open until their broader acceptance gates pass.
   fresh A2g evidence and update the tested capability statement before claiming
   completion.
 
+## A2h bounded platform-specific scalar API documentation
+
+- [ ] Commit the A2h plan and this unchecked task list before implementation;
+  retain the requested Terra 6.1 xhigh implementation and independent Sol 6.1
+  xhigh review roles and the unchanged production Mustache templates.
+- [ ] Admit only same-line, nonempty plain-prose inline sections with the
+  canonical case-sensitive `Cpp`, `Kotlin`, `Java`, `Swift` and `Dart` labels,
+  including distinct shared label lists, adjacent/repeated sections and
+  untagged prose, across the existing scalar documentation locations and
+  A2g property blocks. Preserve the existing structured block contract.
+- [ ] Validate retained source before adapter projection: reject unknown or
+  wrong-case labels, duplicate shared labels, empty/nested/unterminated or
+  multiline inline sections, escapes, placeholders, suppression, unsafe
+  delimiters and unsupported directives, markup and whitespace even in ignored
+  sections. Validate assembled Kotlin and C++ prose for unsupported paragraph,
+  spacing, indentation or list forms created by branch concatenation.
+- [ ] Reuse canonical ordered tagged comments and native target selection;
+  preserve empty target projections, target-specific comment presence, bare
+  parameter/return lines and empty description lines when sibling prose remains
+  visible, and the static Kotlin omission/C++ inclusion of `@description`.
+  Keep all prior declaration, naming, scalar and collision guards.
+- [ ] Compare complete JVM and Rust MAIN/COMMON trees, accompanying C++ and
+  runtime files for all labels/shared lists, target-only and ignored-only
+  comments, class/constant/method and structured/attached parameter/return
+  prose, ordinary/structured property and attached accessor prose, all accessor
+  forms, explicit aliases, setter naming rules, multiline/block comments and
+  LF/CRLF. Mutate Kotlin-only, Cpp-only and ignored-platform prose independently
+  and verify exact changed or unchanged outputs and upstream omissions.
+- [ ] Compile all emitted Kotlin and JNI/C++; execute the documented API for
+  both generators through host JNI and offline Robolectric and link both
+  Android API 24 ABIs with checked exports. Retain the original scalar tests
+  and all previous acceptance cases.
+- [ ] Verify mixed-input no-write failures for every new documentation guard,
+  forbidden ignored prose and invalid assembled projections; retain prior
+  negatives except forms explicitly admitted by A2h. Pass formatting, offline
+  all-target Clippy, Rust/Python tests, release build, live template checks and
+  retained C++ comparisons. Complete independent Sol 6.1 xhigh review, record
+  fresh A2h evidence and update the tested capability statement before claiming
+  completion.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with broader escaped identifiers, duplicate type disambiguation,
-  Markdown and platform documentation, property documentation beyond A2g,
-  and broader property and constant forms. Duplicate type disambiguation needs
+  Markdown/reference and general platform documentation, property documentation
+  beyond A2g/A2h, and broader property and constant forms. Duplicate type
+  disambiguation needs
   named type-reference coverage in A3/A4; scalar signatures do not reach its
   qualification/import behavior.
 - [ ] A3: String/blob, nullable/boxed values, aliases, enums, structs/defaults/
