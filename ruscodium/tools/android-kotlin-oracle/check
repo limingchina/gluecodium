@@ -301,6 +301,67 @@ class Documented {
         print('documentation: all three whole output trees match the JVM, including prose and line-ending changes', flush=True)
         return outputs
 
+    def property_documentation(self):
+        folder = self.work / 'static-property-documentation'
+        folder.mkdir()
+        source = HERE / 'PropertyDocs.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        kotlin = 'android-kotlin/com/example/sample/propdocs/PropertyDocs.kt'
+        header = 'cpp/include/sample/propdocs/PropertyDocs.h'
+        value_text = 'Count kept by the native object.'
+        additional_text = 'Read or update the count with either accessor.'
+        kotlin_source = (native[0] / kotlin).read_text(encoding='utf-8')
+        cpp_source = (native[0] / header).read_text(encoding='utf-8')
+        for line in (f'@return {value_text}', f'@param value {value_text}', 'Reads the current count.',
+                     'Updates the current count.', 'Reads the current update flag.',
+                     'Changes the update flag.', '         *\n         * @return Fixed offset for each update.'):
+            if line not in kotlin_source:
+                raise ValueError(f'Kotlin accessor documentation did not include {line!r}')
+        if cpp_source.count(additional_text) != 2 or additional_text in kotlin_source:
+            raise ValueError('unexpected additional property description placement')
+
+        variants = {}
+        for name, changed in (
+            ('crlf', original.replace('\n', '\r\n')),
+            ('value', original.replace(value_text, 'Current count stored by the native object.')),
+            ('accessors', original.replace('Reads the current count.', 'Reports the current count.')
+                                  .replace('Updates the current count.', 'Changes the current count.')),
+            ('description', original.replace(additional_text, 'Both accessors use the current count.')),
+            ('parameter-rules', original),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_bytes(changed.encode('utf-8'))
+            rules = None
+            if name == 'parameter-rules':
+                rules = case / 'kotlin.properties'
+                rules.write_text('parameter.prefix=next\n', encoding='ascii')
+            outputs, _, output = self.compare_generation(case, [lime], DEFAULT_OPTIONS, rules)
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+            if name == 'parameter-rules':
+                code = (output[0] / kotlin).read_text(encoding='utf-8')
+                if f'@param nextValue {value_text}' not in code or 'fun write_enabled(nextValue: Boolean)' not in code:
+                    raise ValueError('Kotlin setter documentation did not use the emitted parameter name')
+            else:
+                expected_changes = {'crlf': set(), 'value': {kotlin, header},
+                                    'accessors': {kotlin, header}, 'description': {header}}
+                for source_set in ('MAIN', 'COMMON'):
+                    changed_paths = {path for path in files[source_set].keys() | outputs[source_set].keys()
+                                     if files[source_set].get(path) != outputs[source_set].get(path)}
+                    if changed_paths != (expected_changes[name] if source_set == 'MAIN' else set()):
+                        raise ValueError(f'Unexpected changes from property documentation {name}: {changed_paths}')
+
+        prefix = 'Java_com_example_sample_propdocs_PropertyDocs_'
+        exports = {prefix + name for name in ('getCount', 'setCount', 'read_1enabled', 'write_1enabled',
+                                              'getFixedOffset', 'getIndex', 'setIndex')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'PropertyDocsConsumer.kt',
+                                       HERE / 'property_docs.cpp', exports)
+        print('property documentation: all six output trees match, JNI calls pass, and both Android links pass',
+              flush=True)
+        return {'outputs': files, 'variants': variants, **runtime}
+
     def static_functional(self):
         folder = self.work / 'static-functional'
         folder.mkdir()
@@ -757,6 +818,23 @@ class AccessorCollision {
             'documentation comment delimiter': ('// Literal /* delimiter.\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
             'documentation unusual whitespace': ('// Prose.\u0085\nclass Rejected { static fun test(): Int }', 'document|comment|whitespace'),
             'documentation ordered list': ('// Prose.\n//\n// 1.\n// Continuation.\nclass Rejected { static fun test(): Int }', 'document|comment|list'),
+            'property documentation missing value': ('class Rejected {\n// @get Reads the count.\nstatic property count: Int\n}', 'document'),
+            'property documentation leading prose': ('class Rejected {\n// Leading prose.\n// @value Current count.\nstatic property count: Int\n}', 'document'),
+            'property documentation repeated value': ('class Rejected {\n// @value First count.\n// @value Second count.\nstatic property count: Int\n}', 'document'),
+            'property documentation empty description': ('class Rejected {\n// @value Current count.\n// @description\nstatic property count: Int\n}', 'document'),
+            'property documentation value without same-line prose': ('class Rejected {\n// @value\n// Current count.\nstatic property count: Int\n}', 'document'),
+            'property documentation parameterized tag': ('class Rejected {\n// @value Current count.\n// @get[count] Reads the count.\nstatic property count: Int\n}', 'document'),
+            'property documentation unsupported tag': ('class Rejected {\n// @value Current count.\n// @return Reads the count.\nstatic property count: Int\n}', 'document'),
+            'property documentation inline tag': ('class Rejected {\n// @value Current count. @get Reads the count.\nstatic property count: Int\n}', 'document'),
+            'property documentation readonly setter': ('class Rejected {\n// @value Current count.\n// @set Updates the count.\nstatic property count: Int { get }\n}', 'document'),
+            'property documentation tag on accessor': ('class Rejected {\n// @value Current count.\nstatic property count: Int {\n// @value Reads the count.\nget\n}\n}', 'document'),
+            'property documentation duplicate getter': ('class Rejected {\n// @value Current count.\n// @get Reads the count.\nstatic property count: Int {\n// Also reads the count.\nget\n}\n}', 'document'),
+            'property documentation duplicate setter': ('class Rejected {\n// @value Current count.\n// @set Writes the count.\nstatic property count: Int {\nget\n// Also writes the count.\nset\n}\n}', 'document'),
+            'property documentation markdown': ('class Rejected {\n// @value Current **count**.\nstatic property count: Int\n}', 'document'),
+            'property documentation platform directive': ('class Rejected {\n// @value Current count.\n// @description Current count {@Kotlin with a JVM binding}.\nstatic property count: Int\n}', 'document'),
+            'property documentation suppression': ('class Rejected {\n// @value Current count.\n// @exclude\nstatic property count: Int\n}', 'document'),
+            'property documentation delimiter': ('class Rejected {\n// @value Current count with /* delimiter.\nstatic property count: Int\n}', 'document'),
+            'property documentation unusual whitespace': ('class Rejected {\n// @value Current\u0085count.\nstatic property count: Int\n}', 'document'),
             'unknown documented parameter': ('class Rejected {\n// @param[other] Input.\nstatic fun test(value: Int): Int\n}', 'document|comment|param'),
             'duplicate parameter documentation': ('class Rejected {\n// @param[value] First prose.\n// @param[value] Second prose.\nstatic fun test(value: Int): Int\n}', 'document|comment|param'),
             'empty parameter documentation': ('class Rejected {\n// @param[value]\n// @return A result.\nstatic fun test(value: Int): Int\n}', 'document|comment|param'),
@@ -930,6 +1008,7 @@ def main(args, work):
                                         'StaticMembersConsumer.kt', 'static_members.cpp', 'NamingProbe.lime',
                                         'NamingConsumer.kt', 'naming_consumer.cpp', 'QuotedNames.lime',
                                         'QuotedNamesConsumer.kt', 'quoted_names.cpp', 'check',
+                                        'PropertyDocs.lime', 'PropertyDocsConsumer.kt', 'property_docs.cpp',
                                         'robolectric-classpath.init.gradle')], HERE),
         'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
         'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
@@ -949,6 +1028,7 @@ def main(args, work):
         'multiple': oracle.repeated_inputs(original),
         'same_native_base_package': oracle.same_native_base_package(original),
         'documentation': oracle.documentation(),
+        'property_documentation': oracle.property_documentation(),
         'static_functional': oracle.static_functional(),
         'static_members': oracle.static_members(),
         'explicit_kotlin_names': oracle.explicit_names(),

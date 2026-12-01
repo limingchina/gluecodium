@@ -141,3 +141,53 @@ fn accessor_overrides_win_and_setter_macros_are_rejected() {
     )
     .is_err());
 }
+
+#[test]
+fn property_blocks_project_to_accessor_comments_with_emitted_parameter_name() {
+    let m = model(
+        r#"class Service {
+// @value Stored count.
+// @description Additional context.
+// @get Reads the count.
+// @set Writes the count.
+static property count: Int {
+@Kotlin("read_count") get
+@Kotlin("write_count") set
+}
+// @value Enabled flag.
+static property enabled: Boolean
+}"#,
+    );
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &options(&[("parameter.prefix", "the")]),
+    )
+    .unwrap();
+    let kotlin = &files
+        .iter()
+        .find(|f| f.path.ends_with("Service.kt"))
+        .unwrap()
+        .contents;
+    assert!(kotlin.contains("Reads the count."), "{kotlin}");
+    assert!(kotlin.contains("Writes the count."), "{kotlin}");
+    assert!(kotlin.contains("@return Stored count."), "{kotlin}");
+    assert!(kotlin.contains("@param theValue Stored count."), "{kotlin}");
+    assert!(kotlin.contains("fun read_count("), "{kotlin}");
+    assert!(kotlin.contains("fun write_count("), "{kotlin}");
+    assert!(!kotlin.contains("Additional context."), "{kotlin}");
+    assert!(kotlin.contains("@return Enabled flag."), "{kotlin}");
+    let cpp = &files
+        .iter()
+        .find(|f| f.path.ends_with("sample/Service.h"))
+        .unwrap()
+        .contents;
+    for text in [
+        "Stored count.",
+        "Additional context.",
+        "Reads the count.",
+        "Writes the count.",
+    ] {
+        assert!(cpp.contains(text), "{cpp}");
+    }
+}

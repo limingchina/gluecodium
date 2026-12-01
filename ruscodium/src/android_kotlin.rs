@@ -502,16 +502,26 @@ fn plain(d: &Decl, allow_kotlin_name: bool) -> Result<Option<String>, String> {
     }
     kotlin_override(d)
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DocumentationKind {
+    Plain,
+    Method,
+    Property,
+}
+
 // Inspect source as well as parsed blocks: the adapter discards unknown and
 // repeated blocks, so its graph alone cannot establish that no docs were lost.
-fn documentation(d: &Decl, method: bool) -> Result<(), String> {
-    use crate::cpp_adapter::docs::parse_documentation;
+fn documentation(
+    d: &Decl,
+    kind: DocumentationKind,
+) -> Result<crate::cpp_adapter::docs::ParsedDocumentation, String> {
+    use crate::cpp_adapter::docs::{parse_documentation, ParsedDocumentation};
     fn inspect(
         docs: &[String],
-        allow_blocks: bool,
+        kind: DocumentationKind,
         parameters: &[Decl],
         allow_return: bool,
-    ) -> Result<(), String> {
+    ) -> Result<ParsedDocumentation, String> {
         let mut seen = BTreeSet::new();
         for token in docs {
             let body = if let Some(s) = token.strip_prefix("//") {
@@ -538,12 +548,20 @@ fn documentation(d: &Decl, method: bool) -> Result<(), String> {
                 let line = line.trim_start();
                 if line.starts_with('@') {
                     let header = line.split_whitespace().next().unwrap_or("");
-                    let is_param = header
-                        .strip_prefix("@param[")
-                        .and_then(|s| s.strip_suffix(']'))
-                        .is_some_and(|n| parameters.iter().any(|p| p.name == n));
-                    if !allow_blocks
-                        || !(is_param || (header == "@return" && allow_return))
+                    let allowed = match kind {
+                        DocumentationKind::Plain => false,
+                        DocumentationKind::Method => {
+                            (header == "@return" && allow_return)
+                                || header
+                                    .strip_prefix("@param[")
+                                    .and_then(|s| s.strip_suffix(']'))
+                                    .is_some_and(|n| parameters.iter().any(|p| p.name == n))
+                        }
+                        DocumentationKind::Property => {
+                            ["@value", "@description", "@get", "@set"].contains(&header)
+                        }
+                    };
+                    if !allowed
                         || !seen.insert(header.to_owned())
                         || line[header.len()..].trim().is_empty()
                     {
@@ -558,6 +576,19 @@ fn documentation(d: &Decl, method: bool) -> Result<(), String> {
             }
         }
         let parsed = parse_documentation(docs)?;
+        if kind == DocumentationKind::Property && !parsed.blocks.is_empty() {
+            if !parsed.blocks.contains_key(&("value".into(), String::new())) {
+                return Err("property documentation requires a value block".into());
+            }
+            if parsed
+                .description
+                .sections
+                .iter()
+                .any(|(_, text)| !text.trim().is_empty())
+            {
+                return Err("property documentation cannot combine prose and blocks".into());
+            }
+        }
         if parsed.blocks.values().any(|comment| {
             comment
                 .sections
@@ -627,18 +658,18 @@ fn documentation(d: &Decl, method: bool) -> Result<(), String> {
                 }
             }
         }
-        Ok(())
+        Ok(parsed)
     }
     let nonvoid = d.ty.as_ref().is_some_and(|t| t.name != "Void");
-    inspect(&d.docs, method, &d.params, nonvoid)?;
-    inspect(&d.return_docs, false, &[], false)?;
-    if !method && !d.return_docs.is_empty() {
+    let parsed = inspect(&d.docs, kind, &d.params, nonvoid)?;
+    inspect(&d.return_docs, DocumentationKind::Plain, &[], false)?;
+    if kind != DocumentationKind::Method && !d.return_docs.is_empty() {
         return Err("unsupported API documentation".into());
     }
-    if method && !nonvoid && !d.return_docs.is_empty() {
+    if kind == DocumentationKind::Method && !nonvoid && !d.return_docs.is_empty() {
         return Err("unsupported void return documentation".into());
     }
-    Ok(())
+    Ok(parsed)
 }
 pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
     if options.schema != "gluecodium.android-kotlin.options" || options.version != 1 {
@@ -729,7 +760,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
         for class in &file.declarations {
             let mut check = || -> Result<(), String> {
                 let explicit_class_name = plain(class, true)?;
-                documentation(class, false)?;
+                documentation(class, DocumentationKind::Plain)?;
                 if class.kind != "class" || !class.modifiers.is_empty() || !class.parents.is_empty()
                 {
                     return Err("only final top-level classes are supported".into());
@@ -815,7 +846,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 for member in &class.children {
                     if member.kind == "property" {
                         plain(member, false)?;
-                        documentation(member, false)?;
+                        let property_docs = documentation(member, DocumentationKind::Property)?;
                         if member.modifiers != ["static"] || member.throws.is_some() {
                             return Err("only static properties are supported".into());
                         }
@@ -831,9 +862,17 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         {
                             return Err("invalid property accessors".into());
                         }
+                        let has_setter = member.children.is_empty() || member.children.len() == 2;
+                        if !has_setter
+                            && property_docs
+                                .blocks
+                                .contains_key(&("set".into(), String::new()))
+                        {
+                            return Err("setter documentation on read-only property".into());
+                        }
                         for a in &member.children {
                             plain(a, true)?;
-                            documentation(a, false)?;
+                            let attached = documentation(a, DocumentationKind::Plain)?;
                             if a.kind != "accessor"
                                 || !a.modifiers.is_empty()
                                 || a.ty.is_some()
@@ -843,8 +882,18 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             {
                                 return Err("unsupported property accessor".into());
                             }
+                            if property_docs
+                                .blocks
+                                .contains_key(&(a.name.clone(), String::new()))
+                                && attached
+                                    .description
+                                    .sections
+                                    .iter()
+                                    .any(|(_, text)| !text.trim().is_empty())
+                            {
+                                return Err(format!("redundant {} documentation", a.name));
+                            }
                         }
-                        let has_setter = member.children.is_empty() || member.children.len() == 2;
                         if has_setter {
                             let param_name = kotlin_name(&rules, "parameter", "value", false)?;
                             if !safe_jni_parameter(&param_name) {
@@ -900,7 +949,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             }
                         }
                     } else if member.kind == "const" {
-                        documentation(member, false)?;
+                        documentation(member, DocumentationKind::Plain)?;
                         if member.descriptor.is_some()
                             || !member.modifiers.is_empty()
                             || !member.params.is_empty()
@@ -950,7 +999,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         continue;
                     }
                     let explicit_method_name = plain(method, true)?;
-                    documentation(method, true)?;
+                    documentation(method, DocumentationKind::Method)?;
                     if method.kind != "fun"
                         || method.modifiers != ["static"]
                         || method.throws.is_some()
@@ -992,7 +1041,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     let mut cpp_signature = Vec::new();
                     for param in &method.params {
                         let explicit_param_name = plain(param, true)?;
-                        documentation(param, false)?;
+                        documentation(param, DocumentationKind::Plain)?;
                         let param_name = match explicit_param_name {
                             Some(n) => n,
                             None => kotlin_name(&rules, "parameter", &param.name, false)?,
@@ -1557,5 +1606,47 @@ class `class` {
         }
         assert!(check("// @return Lost.\nclass A {}").is_err());
         assert!(check("class A {\n// @return Lost.\nstatic fun test()\n}").is_err());
+    }
+
+    #[test]
+    fn structured_property_documentation_is_bounded_and_conflict_free() {
+        for source in [
+            "class A {\n// @value Value.\nstatic property p: Int\n}",
+            "class A {\n/* @value Value.\r\n Continued.\r\n @description Details.\r\n @get Reads.\r\n @set Writes. */\nstatic property p: Boolean\n}",
+            "class A {\n// @value Value.\n// @get Reads.\nstatic property p: Int { get }\n}",
+            "class A {\n// @value Value.\nstatic property p: Int {\n// Reads.\nget\n// Writes.\nset\n}\n}",
+            "class A {\n// Ordinary prose.\nstatic property p: Int {\n// Reads.\nget\n}\n}",
+        ] {
+            check(source).unwrap_or_else(|e| panic!("rejected {source:?}: {e}"));
+        }
+        for doc in [
+            "// @description Details.",
+            "// @get Reads.",
+            "// @value Value.\n// @value Again.",
+            "// @value Value.\n// @get Reads.\n// @get Again.",
+            "// @value Value.\n// @unknown Text.",
+            "// @value[arg] Value.",
+            "// @value\n// Continuation.",
+            "// @value Value.\n// @set",
+            "// Prose.\n// @value Value.",
+            "// @value Value. @get Reads.",
+            "// @value **bold**",
+            "// @value See [reference].",
+            "// @value Text.\n//     indented",
+            "// @value Text.\n// @description {@Kotlin text}",
+            "// @value Text.\n// @get Reads.\u{85}",
+            "// @value Text.\n// @set unsafe */ delimiter",
+        ] {
+            let source = format!("class A {{\n{doc}\nstatic property p: Int\n}}");
+            assert!(check(&source).is_err(), "accepted {doc:?}");
+        }
+        for source in [
+            "class A {\n// @value Value.\n// @set Writes.\nstatic property p: Int { get }\n}",
+            "class A {\n// @value Value.\n// @get Reads.\nstatic property p: Int {\n// Own getter.\nget\n}\n}",
+            "class A {\n// @value Value.\n// @set Writes.\nstatic property p: Int {\nget\n// Own setter.\nset\n}\n}",
+            "class A {\nstatic property p: Int {\n// @get Reads.\nget\n}\n}",
+        ] {
+            assert!(check(source).is_err(), "accepted {source:?}");
+        }
     }
 }
