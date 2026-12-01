@@ -179,9 +179,32 @@ Keep later-stage items open until their broader acceptance gates pass.
 - [x] Complete independent Sol 6.1 xhigh review and verify the shared
   properties parser with the retained C++ comparisons.
 
+## A2f bounded quoted source identifiers
+
+- [ ] Admit quoted ASCII source names matching `[A-Za-z][A-Za-z0-9_]*`
+  within the existing scalar slice, retaining every emitted-name, package,
+  type, reserved-symbol and collision guard and the original Mustache files.
+- [ ] Preserve lexical provenance for out-of-scope quoted spellings, including
+  dotted package/import components. Reject quoted annotation names and keys
+  from their retained source before stripped metadata reaches generation.
+- [ ] Compare complete JVM and Rust MAIN/COMMON trees, including accompanying
+  C++, for quoted packages/classes/members/parameters, explicit aliases,
+  overloads, properties and constants, source/rule mutations, and equivalent
+  ordinary quoted/unquoted spellings.
+- [ ] Compile all emitted Kotlin and JNI/C++, execute both generators through
+  host JNI and offline Robolectric, and link both Android API 24 ABIs with
+  checked mangled exports. Retain the original scalar functional suite.
+- [ ] Verify mixed-input no-write failures for unsafe quoted spellings,
+  quoted metadata, invalid emitted names and types, and existing Kotlin,
+  C++ and JNI collisions; retain all earlier negative cases.
+- [ ] Pass formatting, offline all-target Clippy, Rust/Python tests, release
+  build, live template checks and the retained C++ comparisons. Complete
+  independent Sol 6.1 xhigh review, record fresh A2f evidence and update the
+  tested capability statement before claiming completion.
+
 ## Deferred Android/Kotlin parity
 
-- [ ] Complete A2 with escaped identifiers, duplicate type disambiguation,
+- [ ] Complete A2 with broader escaped identifiers, duplicate type disambiguation,
   Markdown and platform documentation, structured property descriptions, and
   broader property and constant forms.
 - [ ] A3: String/blob, nullable/boxed values, aliases, enums, structs/defaults/

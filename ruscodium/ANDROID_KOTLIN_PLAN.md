@@ -309,6 +309,64 @@ overload grouping, and JNI locals. Compare complete trees with upstream
 with rule mutations and explicit aliases. Compile and call the renamed API
 through host JNI and offline Robolectric, and link both Android ABIs.
 
+### A2f: bounded quoted source identifiers
+
+At the completed A2e baseline `da540c5f6`, admit LIME backticks around source
+identifier spellings matching `[A-Za-z][A-Za-z0-9_]*` within the existing
+static scalar contract. This includes quoted package components, class and
+member names, and parameter names. Keep the existing emitted-name, package,
+type, collision and reserved-symbol guards. A quoted source keyword is usable
+only when the normal naming rules or an already supported explicit Kotlin
+name yield valid Kotlin and C++ identifiers. This slice adds no Kotlin
+backtick emission, arbitrary Unicode or punctuation names, C++ name overrides,
+new annotation forms, or new accepted type/declaration states.
+
+The upstream Kotlin resolver and original templates emit names directly;
+they do not automatically add backticks around Kotlin keywords. The JNI
+resolver applies its existing underscore, semicolon, bracket, dollar and
+package separator substitutions, and its filename rules do not make arbitrary
+source punctuation safe. Reuse those derivations unchanged for admitted names.
+The existing C++ graph adapter already consumes unquoted name facts and has
+separate support for broader quoted names with explicit C++ aliases; that
+broader C++ contract does not widen this Android/Kotlin increment.
+
+Preserve enough lexical provenance to reject every quoted identifier whose
+interior falls outside the admitted ASCII spelling. Do not merely remove the
+file-level quoted-name guard: `package sample.quoted` and
+`package \`sample.quoted\`` currently flatten to the same native package
+string, while upstream gives them different output paths. Retain the former
+structured package representation and reject the latter quoted component
+before output. Keep quoted built-in type references distinct from primitive
+types. Also reject quoted annotation names and keys before the adapter:
+upstream rejects `@\`Kotlin\`` and `@Kotlin(\`Name\` = "name")`, while the
+native parser currently removes those backticks. The retained annotation raw
+source is sufficient for that guard within the admitted name-only annotation
+forms; a general annotation parser change is unnecessary.
+
+Extend the whole-output live JVM oracle with a fixture containing quoted
+ordinary package components, `class`, overloaded static `fun` members renamed
+to `do_read`, `null` parameters renamed to `value_arg`, `property`, and `const`.
+The independently generated reference has `Class.kt`, the C++ `Class.h`, JNI
+`do_1read__I` and `do_1read__J` exports, primitive accessors and a constant.
+Compare every MAIN/COMMON path, source set and byte, including accompanying
+C++ output and the complete common runtime. Add source/name-rule mutations,
+an explicit-name precedence case, and an equivalent ordinary quoted/unquoted
+source pair. Continue rendering the unchanged production Mustache templates.
+
+Compile all generated Kotlin and JNI/C++ sources and exercise both overloads,
+property reads/writes and the constant through host JNI with `-Xcheck:jni` and
+offline Robolectric for both generators. Link the native result for NDK r24
+`arm64-v8a` and `x86_64` at API 24 and check the mangled exports. Retain the
+original scalar functional tests and all prior oracle cases. Rejections must
+leave existing MAIN and COMMON trees untouched, including mixed inputs with
+quoted punctuation, dotted package/import components, whitespace, Unicode,
+leading underscores, quoted metadata, invalid emitted Kotlin names, C++
+keywords, JNI local collisions, widened overload collisions and unsupported
+quoted reference types. Complete the existing Rust/Python, template and C++
+regression gates and an independent Sol 6.1 xhigh review before marking A2f
+complete. General escaped output and duplicate type disambiguation remain
+future A2 work.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at
