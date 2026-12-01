@@ -176,6 +176,8 @@ Keep later-stage items open until their broader acceptance gates pass.
   and path collisions before writing output.
 - [x] Compare full JVM and Rust trees and run the renamed API through host
   JNI, offline Robolectric and both Android ABI link checks.
+- [x] Complete independent Sol 6.1 xhigh review and verify the shared
+  properties parser with the retained C++ comparisons.
 
 ## Deferred Android/Kotlin parity
 
@@ -301,7 +303,7 @@ Keep later-stage items open until their broader acceptance gates pass.
   tests and 53 Python tests passed. All 318 templates and 41 render fixtures
   matched. Both C++ routes preserved 1,878 smoke and 1,160 functional outputs
   and the two expected strict-validation failures.
-- A2e release checks on clean `561485e2c` matched 1,149 files across 18
+- A2e release checks on clean `592ec94c1` matched 1,149 files across 18
   comparisons with the live JVM. The new cases used the upstream Kotlin
   properties file and custom rules with escaped keys, duplicate assignments,
   continuations, CR and CRLF endings, and explicit aliases. Rule changes
@@ -315,3 +317,8 @@ Keep later-stage items open until their broader acceptance gates pass.
   53 Python tests passed. All 318 templates and 41 render fixtures matched.
   Both C++ generation paths matched 1,878 smoke and 1,160 functional files
   and preserved the two expected strict validation failures.
+- An independent Sol 6.1 xhigh review verified Kotlin and JNI naming and
+  identified a file-format limit. The JVM accepts unpaired UTF-16 surrogate
+  escapes in unused properties. RusCodium rejects them. A separate parser
+  comparison matched the JDK on 15,125 sampled inputs covering ordinary
+  Latin-1 text, escapes, comments, and line continuations.

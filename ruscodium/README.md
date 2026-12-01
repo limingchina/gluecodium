@@ -118,7 +118,9 @@ upstream Kotlin naming defaults. The supported formats are
 `UpperCamelCase`, `lowerCamelCase`, `UPPER_SNAKE_CASE`, and
 `lower_snake_case`. Properties such as `type.suffix`,
 `parameter.prefix`, and `getter.prefix.boolean` configure affixes.
-Explicit `@Kotlin` names take precedence over the file.
+Explicit `@Kotlin` names take precedence over the file. The resulting Kotlin
+names must be unescaped ASCII identifiers. A file containing an unpaired
+UTF-16 surrogate escape is rejected even if the entry is unused.
 
 ```json
 {
