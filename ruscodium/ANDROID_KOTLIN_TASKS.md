@@ -181,23 +181,23 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A2f bounded quoted source identifiers
 
-- [ ] Admit quoted ASCII source names matching `[A-Za-z][A-Za-z0-9_]*`
+- [x] Admit quoted ASCII source names matching `[A-Za-z][A-Za-z0-9_]*`
   within the existing scalar slice, retaining every emitted-name, package,
   type, reserved-symbol and collision guard and the original Mustache files.
-- [ ] Preserve lexical provenance for out-of-scope quoted spellings, including
+- [x] Preserve lexical provenance for out-of-scope quoted spellings, including
   dotted package/import components. Reject quoted annotation names and keys
   from their retained source before stripped metadata reaches generation.
-- [ ] Compare complete JVM and Rust MAIN/COMMON trees, including accompanying
+- [x] Compare complete JVM and Rust MAIN/COMMON trees, including accompanying
   C++, for quoted packages/classes/members/parameters, explicit aliases,
   overloads, properties and constants, source/rule mutations, and equivalent
   ordinary quoted/unquoted spellings.
-- [ ] Compile all emitted Kotlin and JNI/C++, execute both generators through
+- [x] Compile all emitted Kotlin and JNI/C++, execute both generators through
   host JNI and offline Robolectric, and link both Android API 24 ABIs with
   checked mangled exports. Retain the original scalar functional suite.
-- [ ] Verify mixed-input no-write failures for unsafe quoted spellings,
+- [x] Verify mixed-input no-write failures for unsafe quoted spellings,
   quoted metadata, invalid emitted names and types, and existing Kotlin,
   C++ and JNI collisions; retain all earlier negative cases.
-- [ ] Pass formatting, offline all-target Clippy, Rust/Python tests, release
+- [x] Pass formatting, offline all-target Clippy, Rust/Python tests, release
   build, live template checks and the retained C++ comparisons. Complete
   independent Sol 6.1 xhigh review, record fresh A2f evidence and update the
   tested capability statement before claiming completion.
@@ -345,3 +345,22 @@ Keep later-stage items open until their broader acceptance gates pass.
   escapes in unused properties. RusCodium rejects them. A separate parser
   comparison matched the JDK on 15,125 sampled inputs covering ordinary
   Latin-1 text, escapes, comments, and line continuations.
+- A2f release checks on clean `3307cd4f0` matched all 1,381 files across 22
+  live JVM comparisons. The new cases included quoted packages, classes,
+  methods, parameters, properties and constants. The Kotlin naming rule and
+  source mutation checked explicit alias precedence. Ordinary quoted and
+  unquoted inputs produced identical trees. All 99 rejection cases preserved
+  both output directories.
+  [A2f release evidence](tools/android-kotlin-oracle/results/a2f-evidence.json)
+- The quoted-name consumer exercised overloads, Boolean calls, accessors and a
+  constant through host JNI and offline Robolectric. Both generators passed
+  41 tests under offline Robolectric. The generated JNI libraries linked
+  for `arm64-v8a` and `x86_64` at API 24 with the expected exports. Formatting,
+  all-target Clippy, 178 Rust tests and 53 Python tests passed. All 318
+  templates and 41 render fixtures matched. Both C++ generation paths matched
+  1,878 smoke and 1,160 functional outputs and preserved the two expected
+  strict validation failures.
+- The independent Sol 6.1 xhigh review found no material issues. Its separate
+  live JVM probe covered 32 classes, quoted keyword and type spellings, alias
+  and underscore handling, and backticks inside annotation comments. All 275
+  generated paths and file hashes matched.
