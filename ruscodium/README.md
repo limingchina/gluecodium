@@ -92,8 +92,10 @@ Plain API prose is supported on classes and static functions, including
 parameter and return descriptions. Start structured descriptions on the same
 line as `@param[name]` or `@return`, or attach prose directly to the
 parameter or return.
-The documentation guard rejects Markdown formatting, links and platform
-directives.
+Use `{@Kotlin JVM text}` or `{@Cpp @Kotlin Shared text}` to select plain
+prose by target. Each inline section uses distinct labels and fits on one
+line. Supported labels are `Cpp`, `Kotlin`, `Java`, `Swift` and `Dart`.
+Each generated target includes untagged prose and sections carrying its label.
 
 Static scalar properties generate explicit Kotlin accessor functions. For
 example, `static property count: UInt` generates `getCount(): Long` and

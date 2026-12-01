@@ -259,7 +259,7 @@ fn parse_comment(text: &str, description: bool) -> Result<Comment, String> {
     Ok(result)
 }
 
-fn parse_inline(text: &str) -> Result<(usize, Vec<String>, String), String> {
+pub(crate) fn parse_inline(text: &str) -> Result<(usize, Vec<String>, String), String> {
     let mut pos = 2;
     let mut tags = Vec::new();
     loop {

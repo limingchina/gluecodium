@@ -515,7 +515,60 @@ fn documentation(
     d: &Decl,
     kind: DocumentationKind,
 ) -> Result<crate::cpp_adapter::docs::ParsedDocumentation, String> {
-    use crate::cpp_adapter::docs::{parse_documentation, ParsedDocumentation};
+    use crate::cpp_adapter::docs::{parse_documentation, parse_inline, ParsedDocumentation};
+    const PLATFORMS: [&str; 5] = ["Cpp", "Kotlin", "Java", "Swift", "Dart"];
+    fn inspect_inline(mut text: &str) -> Result<(), String> {
+        while let Some(index) = text.find(['@', '{', '}', '\\']) {
+            text = &text[index..];
+            if !text.starts_with("{@") {
+                return Err("unsupported API documentation directive".into());
+            }
+            let (used, tags, value) = parse_inline(text)?;
+            let mut unique = BTreeSet::new();
+            if tags
+                .iter()
+                .any(|tag| !PLATFORMS.contains(&tag.as_str()) || !unique.insert(tag))
+                || value.trim().is_empty()
+                || text[..used].contains('\\')
+            {
+                return Err("unsupported inline documentation tag or body".into());
+            }
+            text = &text[used..];
+        }
+        Ok(())
+    }
+    fn inspect_paragraph(text: &str) -> Result<(), String> {
+        let mut empty = false;
+        for line in text.trim().lines() {
+            let indent = line.bytes().take_while(|b| *b == b' ').count();
+            let line = &line[indent..];
+            if line.is_empty() {
+                if empty {
+                    return Err("unsupported API documentation spacing".into());
+                }
+                empty = true;
+            } else {
+                if indent >= 4
+                    || line.starts_with(char::is_whitespace)
+                    || line.starts_with(['-', '+', '='])
+                {
+                    return Err("unsupported API documentation markup or indentation".into());
+                }
+                let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+                if digits > 0
+                    && matches!(line.as_bytes().get(digits), Some(b'.' | b')'))
+                    && line
+                        .as_bytes()
+                        .get(digits + 1)
+                        .is_none_or(u8::is_ascii_whitespace)
+                {
+                    return Err("unsupported API documentation list".into());
+                }
+                empty = false;
+            }
+        }
+        Ok(())
+    }
     fn inspect(
         docs: &[String],
         kind: DocumentationKind,
@@ -567,11 +620,9 @@ fn documentation(
                     {
                         return Err("unsupported or duplicate API documentation block".into());
                     }
-                    if line[header.len()..].contains('@') {
-                        return Err("unsupported API documentation directive".into());
-                    }
-                } else if line.contains('@') {
-                    return Err("unsupported API documentation directive".into());
+                    inspect_inline(&line[header.len()..])?;
+                } else {
+                    inspect_inline(line)?;
                 }
             }
         }
@@ -602,7 +653,7 @@ fn documentation(
                 return Err("unsupported API documentation directive".into());
             }
             for (tag, text) in &comment.sections {
-                if !tag.is_empty()
+                if (!tag.is_empty() && !PLATFORMS.contains(&tag.as_str()))
                     || text.chars().any(|c| {
                         matches!(
                             c,
@@ -625,35 +676,20 @@ fn documentation(
                 {
                     return Err("unsupported API documentation markup".into());
                 }
-                let mut empty = false;
-                for line in text.trim().lines() {
-                    let indent = line.bytes().take_while(|b| *b == b' ').count();
-                    let line = &line[indent..];
-                    if line.is_empty() {
-                        if empty {
-                            return Err("unsupported API documentation spacing".into());
-                        }
-                        empty = true;
-                    } else {
-                        if indent >= 4
-                            || line.starts_with(char::is_whitespace)
-                            || line.starts_with(['-', '+', '='])
-                        {
-                            return Err(
-                                "unsupported API documentation markup or indentation".into()
-                            );
-                        }
-                        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-                        if digits > 0
-                            && matches!(line.as_bytes().get(digits), Some(b'.' | b')'))
-                            && line
-                                .as_bytes()
-                                .get(digits + 1)
-                                .is_none_or(u8::is_ascii_whitespace)
-                        {
-                            return Err("unsupported API documentation list".into());
-                        }
-                        empty = false;
+            }
+            match comment.sections.as_slice() {
+                [] => {}
+                [(tag, text)] if tag.is_empty() => inspect_paragraph(text)?,
+                _ => {
+                    // Ignored platform prose is still subject to Markdown guards.
+                    for platform in PLATFORMS {
+                        let selected: String = comment
+                            .sections
+                            .iter()
+                            .filter(|(tag, _)| tag.is_empty() || tag == platform)
+                            .map(|(_, text)| text.as_str())
+                            .collect();
+                        inspect_paragraph(&selected)?;
                     }
                 }
             }
@@ -1586,10 +1622,10 @@ class `class` {
     fn plain_documentation_checks_source_before_adapter_drops_blocks() {
         check("// Class prose.\nclass A {\n// Method prose.\n// @param[value] Input.\n//   Continued.\n// @return Result.\nstatic fun test(value: Int): Int\n}").unwrap();
         check("/* First line.\r\nSecond line. */\nclass A {}").unwrap();
+        check("// {@Kotlin target}\nclass A {}").unwrap();
         for doc in [
             "// **bold**",
             "// See [reference].",
-            "// {@Kotlin target}",
             "// unsafe */ delimiter",
             "// Text.\u{85}",
             "/* Text.\rLost. */",
@@ -1616,6 +1652,7 @@ class `class` {
             "class A {\n// @value Value.\n// @get Reads.\nstatic property p: Int { get }\n}",
             "class A {\n// @value Value.\nstatic property p: Int {\n// Reads.\nget\n// Writes.\nset\n}\n}",
             "class A {\n// Ordinary prose.\nstatic property p: Int {\n// Reads.\nget\n}\n}",
+            "class A {\n// @value Value.\n// @description {@Kotlin text}\nstatic property p: Int\n}",
         ] {
             check(source).unwrap_or_else(|e| panic!("rejected {source:?}: {e}"));
         }
@@ -1633,7 +1670,6 @@ class `class` {
             "// @value **bold**",
             "// @value See [reference].",
             "// @value Text.\n//     indented",
-            "// @value Text.\n// @description {@Kotlin text}",
             "// @value Text.\n// @get Reads.\u{85}",
             "// @value Text.\n// @set unsafe */ delimiter",
         ] {
@@ -1647,6 +1683,50 @@ class `class` {
             "class A {\nstatic property p: Int {\n// @get Reads.\nget\n}\n}",
         ] {
             assert!(check(source).is_err(), "accepted {source:?}");
+        }
+    }
+
+    #[test]
+    fn inline_platform_documentation_has_bounded_source_and_projections() {
+        for doc in [
+            "{@Cpp C} {@Kotlin K} {@Java J} {@Swift S} {@Dart D}",
+            "Common {@Cpp @Kotlin both}{@Kotlin next} end",
+            "Common{@Cpp  Cpp prose.}{@Kotlin  Kotlin prose.}",
+            "{@Java ignored}",
+            "{@Cpp cpp}\n// {@Kotlin kotlin}",
+        ] {
+            let source = format!("// {doc}\nclass A {{\n// @return {doc}\nstatic fun f(): Int\n}}");
+            check(&source).unwrap_or_else(|e| panic!("rejected {doc:?}: {e}"));
+        }
+        for doc in [
+            "{@cpp text}",
+            "{@Unknown text}",
+            "{@Cpp @Cpp text}",
+            "{@Cpp  @Kotlin text}",
+            "{@Cpp @Kotlin  }",
+            "{@Cpp }",
+            "{@Cpp text",
+            "{@Cpp {@Kotlin text}}",
+            "{@Cpp text\\.}",
+            "{@Cpp\n// text}",
+            "{@Java **bold**}",
+            "{@Swift [reference]}",
+            "{@Java - list}",
+            "{@Dart unsafe */ text}",
+            "{@Java text @return nope}",
+            "1.{@Kotlin x} ",
+            "First\n// {@Kotlin ignored}\n// \n// \n// End",
+            "First\n//  {@Kotlin ignored}   code",
+        ] {
+            let source = format!("// {doc}\nclass A {{}}");
+            assert!(check(&source).is_err(), "accepted {doc:?}");
+        }
+        for doc in [
+            "// @value {@Java value}\n// @get {@Cpp read}\n// @set {@Kotlin write}",
+            "// @value {@Cpp @Kotlin shared}",
+        ] {
+            let source = format!("class A {{\n{doc}\nstatic property p: Int\n}}");
+            check(&source).unwrap_or_else(|e| panic!("rejected {doc:?}: {e}"));
         }
     }
 }
