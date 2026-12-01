@@ -102,5 +102,6 @@ The checked-in evidence covers the [initial scalar release](results/a1-evidence.
 [scalar documentation and functional tests](results/a2b-evidence.json),
 [static members and offline Robolectric](results/a2c-evidence.json),
 [explicit Kotlin names](results/a2d-evidence.json),
-[Kotlin naming-rule files](results/a2e-evidence.json), and
-[quoted LIME source names](results/a2f-evidence.json).
+[Kotlin naming-rule files](results/a2e-evidence.json),
+[quoted LIME source names](results/a2f-evidence.json), and
+[structured property documentation](results/a2g-evidence.json).
