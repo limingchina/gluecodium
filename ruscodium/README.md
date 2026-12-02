@@ -92,7 +92,12 @@ Plain API prose is supported on classes and static functions, including
 parameter and return descriptions. Start structured descriptions on the same
 line as `@param[name]` or `@return`, or attach prose directly to the
 parameter or return.
-Use `{@Kotlin JVM text}` or `{@Cpp @Kotlin Shared text}` to select plain
+Use `*text*` or `_text_` for emphasis, `**text**` or `__text__` for strong
+emphasis, and single backticks for inline code. Each span fits on one line
+within a single comment section and is separated from adjacent words or spans
+by spaces or punctuation. Code spans preserve payload spaces.
+
+Use `{@Kotlin JVM text}` or `{@Cpp @Kotlin Shared text}` to select
 prose by target. Each inline section uses distinct labels and fits on one
 line. Supported labels are `Cpp`, `Kotlin`, `Java`, `Swift` and `Dart`.
 Each generated target includes untagged prose and sections carrying its label.

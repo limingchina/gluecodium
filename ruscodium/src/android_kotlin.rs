@@ -569,6 +569,62 @@ fn documentation(
         }
         Ok(())
     }
+    // This deliberately uses prose boundaries, not CommonMark's delimiter
+    // algorithm. Check sections before projection and projections afterwards:
+    // a removed platform branch can otherwise join two invalid fragments.
+    fn inspect_markup(text: &str) -> Result<(), String> {
+        fn boundary(c: u8) -> bool {
+            c == b' ' || (c.is_ascii_punctuation() && !matches!(c, b'*' | b'_' | b'`'))
+        }
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let delimiter = bytes[i];
+            if !matches!(delimiter, b'*' | b'_' | b'`') {
+                i += 1;
+                continue;
+            }
+            if i > 0 && bytes[i - 1] != b'\n' && !boundary(bytes[i - 1]) {
+                return Err("unsupported API documentation markup".into());
+            }
+            let start = i;
+            while i < bytes.len() && bytes[i] == delimiter {
+                i += 1;
+            }
+            let width = i - start;
+            if width > if delimiter == b'`' { 1 } else { 2 } {
+                return Err("unsupported API documentation markup".into());
+            }
+            let payload = i;
+            while i < bytes.len()
+                && bytes[i] != b'\n'
+                && if delimiter == b'`' {
+                    bytes[i] != b'`'
+                } else {
+                    !matches!(bytes[i], b'*' | b'_' | b'`')
+                }
+            {
+                i += 1;
+            }
+            if i == payload
+                || i == bytes.len()
+                || bytes[i] != delimiter
+                || (delimiter != b'`' && (bytes[payload] == b' ' || bytes[i - 1] == b' '))
+                || (delimiter == b'`' && bytes[payload..i].iter().all(|c| *c == b' '))
+            {
+                return Err("unsupported API documentation markup".into());
+            }
+            let closing = i;
+            while i < bytes.len() && bytes[i] == delimiter {
+                i += 1;
+            }
+            if i - closing != width || (i < bytes.len() && bytes[i] != b'\n' && !boundary(bytes[i]))
+            {
+                return Err("unsupported API documentation markup".into());
+            }
+        }
+        Ok(())
+    }
     fn inspect(
         docs: &[String],
         kind: DocumentationKind,
@@ -657,31 +713,19 @@ fn documentation(
                     || text.chars().any(|c| {
                         matches!(
                             c,
-                            '*' | '_'
-                                | '['
-                                | ']'
-                                | '<'
-                                | '>'
-                                | '`'
-                                | '\\'
-                                | '{'
-                                | '}'
-                                | '#'
-                                | '~'
-                                | '|'
-                                | '&'
+                            '[' | ']' | '<' | '>' | '\\' | '{' | '}' | '#' | '~' | '|' | '&'
                         ) || (c.is_control() && c != '\n')
                             || (c.is_whitespace() && !matches!(c, ' ' | '\n'))
                     })
                 {
                     return Err("unsupported API documentation markup".into());
                 }
+                inspect_markup(text)?;
             }
             match comment.sections.as_slice() {
                 [] => {}
                 [(tag, text)] if tag.is_empty() => inspect_paragraph(text)?,
                 _ => {
-                    // Ignored platform prose is still subject to Markdown guards.
                     for platform in PLATFORMS {
                         let selected: String = comment
                             .sections
@@ -689,6 +733,7 @@ fn documentation(
                             .filter(|(tag, _)| tag.is_empty() || tag == platform)
                             .map(|(_, text)| text.as_str())
                             .collect();
+                        inspect_markup(&selected)?;
                         inspect_paragraph(&selected)?;
                     }
                 }
@@ -1670,8 +1715,8 @@ class `class` {
         check("// Class prose.\nclass A {\n// Method prose.\n// @param[value] Input.\n//   Continued.\n// @return Result.\nstatic fun test(value: Int): Int\n}").unwrap();
         check("/* First line.\r\nSecond line. */\nclass A {}").unwrap();
         check("// {@Kotlin target}\nclass A {}").unwrap();
+        check("// **bold**\nclass A {}").unwrap();
         for doc in [
-            "// **bold**",
             "// See [reference].",
             "// unsafe */ delimiter",
             "// Text.\u{85}",
@@ -1700,6 +1745,7 @@ class `class` {
             "class A {\n// @value Value.\nstatic property p: Int {\n// Reads.\nget\n// Writes.\nset\n}\n}",
             "class A {\n// Ordinary prose.\nstatic property p: Int {\n// Reads.\nget\n}\n}",
             "class A {\n// @value Value.\n// @description {@Kotlin text}\nstatic property p: Int\n}",
+            "class A {\n// @value **bold**\nstatic property p: Int\n}",
         ] {
             check(source).unwrap_or_else(|e| panic!("rejected {source:?}: {e}"));
         }
@@ -1714,7 +1760,6 @@ class `class` {
             "// @value Value.\n// @set",
             "// Prose.\n// @value Value.",
             "// @value Value. @get Reads.",
-            "// @value **bold**",
             "// @value See [reference].",
             "// @value Text.\n//     indented",
             "// @value Text.\n// @get Reads.\u{85}",
@@ -1740,6 +1785,7 @@ class `class` {
             "Common {@Cpp @Kotlin both}{@Kotlin next} end",
             "Common{@Cpp  Cpp prose.}{@Kotlin  Kotlin prose.}",
             "{@Java ignored}",
+            "{@Java **bold**}",
             "{@Cpp cpp}\n// {@Kotlin kotlin}",
         ] {
             let source = format!("// {doc}\nclass A {{\n// @return {doc}\nstatic fun f(): Int\n}}");
@@ -1756,7 +1802,6 @@ class `class` {
             "{@Cpp {@Kotlin text}}",
             "{@Cpp text\\.}",
             "{@Cpp\n// text}",
-            "{@Java **bold**}",
             "{@Swift [reference]}",
             "{@Java - list}",
             "{@Dart unsafe */ text}",
@@ -1774,6 +1819,60 @@ class `class` {
         ] {
             let source = format!("class A {{\n{doc}\nstatic property p: Int\n}}");
             check(&source).unwrap_or_else(|e| panic!("rejected {doc:?}: {e}"));
+        }
+    }
+
+    #[test]
+    fn bounded_inline_markup_checks_sections_and_projections() {
+        for doc in [
+            "*one* _two_ **three** __four__ ` five *_ six  `",
+            "(*one*), _two_; `null`!",
+            "First *line*\n//  Continued **line**.",
+            "{@Cpp @Kotlin *shared*}{@Java _ignored_}",
+            "Before {@Kotlin **target**} after {@Cpp ` cpp *_ `}.",
+            "É *élan* `é_ *`.",
+        ] {
+            let source = format!("// {doc}\nclass A {{}}");
+            check(&source).unwrap_or_else(|e| panic!("rejected {doc:?}: {e}"));
+        }
+        for doc in [
+            "(*one*),[_no_]",
+            "word*em*",
+            "*em*word",
+            "word_em_",
+            "_em_word",
+            "word`code`",
+            "*one*_two_",
+            "*one*`two`",
+            "***three***",
+            "___three___",
+            "``code``",
+            "*",
+            "_",
+            "`",
+            "**",
+            "__",
+            "* *",
+            "_ _",
+            "` `",
+            "* leading*",
+            "*trailing *",
+            "*one _two_*",
+            "**one *two***",
+            "*one `two`*",
+            "*one\n// two*",
+            "`one\n// two`",
+            "`one`two`",
+            "`[link]`",
+            "{@Java *unclosed}",
+            "{@Swift `bad`word}",
+            "*split {@Kotlin hidden}span*",
+            "*one*{@Java removed}_two_",
+            "word{@Java removed}*span*",
+            "*span*{@Java removed}word",
+        ] {
+            let source = format!("// {doc}\nclass A {{}}");
+            assert!(check(&source).is_err(), "accepted {doc:?}");
         }
     }
 }

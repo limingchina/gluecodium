@@ -237,8 +237,8 @@ impl Resolver {
             "LimeComment" => {
                 let text = super::native_comments::selected_for(g, v, "Kotlin")?
                     .ok_or("missing raw Kotlin comment")?;
-                // The source guard admits plain paragraphs only. Flexmark's
-                // formatter removes paragraph continuation indentation.
+                // Flexmark removes paragraph continuation indentation and
+                // preserves the spelling of the admitted inline spans.
                 Ok(text
                     .lines()
                     .map(str::trim_start)

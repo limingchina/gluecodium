@@ -191,3 +191,60 @@ static property enabled: Boolean
         assert!(cpp.contains(text), "{cpp}");
     }
 }
+
+#[test]
+fn bounded_markup_survives_kotlin_and_cpp_documentation() {
+    let m = model(
+        r#"// Class *emphasis*, _underscore_, **strong**, __strong__, and ` two *_  `.
+class Service {
+// Compute **value**.
+// @param[value] A `null` value.
+// @return An _answer_.
+static fun compute(value: Int): Int
+// @value A **count**.
+// @description More *detail*.
+// @get Read `count`.
+// @set Write `count`.
+static property count: Int
+// A `DEFAULT` constant.
+const default: Int = 1
+}"#,
+    );
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let kotlin = &files
+        .iter()
+        .find(|f| f.path.ends_with("Service.kt"))
+        .unwrap()
+        .contents;
+    let cpp = &files
+        .iter()
+        .find(|f| f.path.ends_with("sample/Service.h"))
+        .unwrap()
+        .contents;
+    for text in [
+        "*emphasis*",
+        "_underscore_",
+        "**strong**",
+        "__strong__",
+        "` two *_  `",
+        "**value**",
+        "`null`",
+        "_answer_",
+        "**count**",
+        "`count`",
+        "`DEFAULT`",
+    ] {
+        assert!(
+            kotlin.contains(text),
+            "missing {text:?} in Kotlin: {kotlin}"
+        );
+        assert!(cpp.contains(text), "missing {text:?} in C++: {cpp}");
+    }
+    assert!(!kotlin.contains("More *detail*."));
+    assert!(cpp.contains("More *detail*."));
+}

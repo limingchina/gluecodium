@@ -437,6 +437,71 @@ class Documented {
               flush=True)
         return {'outputs': files, 'variants': variants, **runtime}
 
+    def inline_documentation(self):
+        folder = self.work / 'inline-documentation'
+        folder.mkdir()
+        source = HERE / 'InlineDocs.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        kotlin = 'android-kotlin/com/example/sample/inlinedocs/InlineDocs.kt'
+        header = 'cpp/include/sample/inlinedocs/InlineDocs.h'
+        kotlin_source = (native[0] / kotlin).read_text(encoding='utf-8')
+        cpp_source = (native[0] / header).read_text(encoding='utf-8')
+        shared = ('*emphasis*, _emphasis_, **strong**, __strong__, and `an identifier`.',
+                  '` two spaces  `, `a*b`, and `null`', 'Continue with *formatted* prose.',
+                  'Reads `count`.', 'Updates `count`.', 'Returns a **fixed** flag.', 'The `DEFAULT` constant.')
+        for line in shared:
+            if line not in kotlin_source or line not in cpp_source:
+                raise ValueError(f'generated documentation did not preserve {line!r}')
+        if ('@param input_value Pass `max_value` and **keep** the **result**.' not in kotlin_source
+                or '@return The _selected_ value.' not in kotlin_source
+                or '* @param input' not in {line.strip() for line in kotlin_source.splitlines()}
+                or 'Kotlin **value**.' not in kotlin_source or 'C++ **value**.' not in cpp_source):
+            raise ValueError('inline Markdown did not follow Kotlin names and platform selection')
+        if ('Two *documented* accessors.' in kotlin_source or cpp_source.count('Two *documented* accessors.') != 2
+                or any(text in kotlin_source or text in cpp_source for text in ('Java *value*.', 'ignored_name',
+                                                                                '**Dart** prose.'))):
+            raise ValueError('unexpected placement of inline documentation')
+
+        variants = {}
+        for name, changed, expected_main_changes in (
+            ('crlf', original.replace('\n', '\r\n'), set()),
+            ('common', original.replace('*emphasis*', '*edited emphasis*'), {kotlin, header}),
+            ('kotlin', original.replace('Kotlin **value**.', 'Kotlin **result**.'), {kotlin}),
+            ('cpp', original.replace('C++ **value**.', 'C++ **result**.'), {header}),
+            ('ignored', original.replace('Java *value*.', 'Java *result*.'), set()),
+            ('parameter-rules', original, set()),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_bytes(changed.encode('utf-8'))
+            rules = None
+            if name == 'parameter-rules':
+                rules = case / 'kotlin.properties'
+                rules.write_text('parameter.prefix=next\n', encoding='ascii')
+            outputs, _, output = self.compare_generation(case, [lime], DEFAULT_OPTIONS, rules)
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+            if rules:
+                code = (output[0] / kotlin).read_text(encoding='utf-8')
+                if '@param nextValue A **mutable** value.' not in code or 'fun setCount(nextValue: Int)' not in code:
+                    raise ValueError('inline setter documentation did not use the emitted parameter name')
+            else:
+                for source_set in ('MAIN', 'COMMON'):
+                    changed_paths = {path for path in files[source_set].keys() | outputs[source_set].keys()
+                                     if files[source_set].get(path) != outputs[source_set].get(path)}
+                    if changed_paths != (expected_main_changes if source_set == 'MAIN' else set()):
+                        raise ValueError(f'unexpected changes from inline documentation {name}: {changed_paths}')
+
+        prefix = 'Java_com_example_sample_inlinedocs_InlineDocs_'
+        exports = {prefix + name for name in ('evaluate', 'decode', 'ignoredOnly', 'getCount', 'setCount',
+                                              'isReady', 'setReady', 'read_1fixed')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'InlineDocsConsumer.kt',
+                                       HERE / 'inline_docs.cpp', exports)
+        print('inline documentation: all seven output trees match, JNI calls pass, and both Android links pass',
+              flush=True)
+        return {'outputs': files, 'variants': variants, **runtime}
+
     def static_functional(self):
         folder = self.work / 'static-functional'
         folder.mkdir()
@@ -910,7 +975,7 @@ class ShadowedProperty {
             'renamed constant collision': ('class Rejected {\n@Kotlin("same") const first: Int = 1\n@Kotlin("same") const second: Int = 2\n}', 'constant|colli'),
             'renamed constant shadows special values': ('class Rejected {\n@Kotlin("Float") const first: Int = 1\nconst second: Float = NaN\n}', 'shadow|constant'),
             'documentation link': ('// See [Rejected].\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
-            'documentation formatting': ('// Read **this** text.\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
+            'documentation formatting': ('// Read ~~this~~ text.\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
             'platform documentation wrong case': ('// Read {@kotlin this}.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
             'platform documentation duplicate labels': ('// Read {@Kotlin @Kotlin this}.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
             'platform documentation empty payload': ('// Read {@Kotlin }.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
@@ -921,7 +986,7 @@ class ShadowedProperty {
             'platform documentation malformed shared labels': ('// Read {@Kotlin  @Cpp this}.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
             'platform documentation placeholder': ('// Read {@Placeholder example}.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
             'platform documentation escaped payload': (r'// Read {@Kotlin this\!}.' '\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
-            'platform documentation ignored markup': ('// Read {@Java **hidden bold**}.\nclass Rejected { static fun test(): Int }', 'document|comment|markup'),
+            'platform documentation ignored markup': ('// Read {@Java **hidden _nested_ bold**}.\nclass Rejected { static fun test(): Int }', 'document|comment|markup'),
             'platform documentation assembled ordered list': ('// {@Cpp prefix}1. Item.\nclass Rejected { static fun test(): Int }', 'document|comment|list'),
             'platform documentation assembled bullet': ('// {@Kotlin prefix}- Item.\nclass Rejected { static fun test(): Int }', 'document|comment|markup'),
             'platform documentation assembled blank lines': ('// First.\n// {@Swift Hidden text.}\n// {@Dart More hidden text.}\n// Last.\nclass Rejected { static fun test(): Int }', 'document|comment|spacing'),
@@ -942,11 +1007,27 @@ class ShadowedProperty {
             'property documentation tag on accessor': ('class Rejected {\n// @value Current count.\nstatic property count: Int {\n// @value Reads the count.\nget\n}\n}', 'document'),
             'property documentation duplicate getter': ('class Rejected {\n// @value Current count.\n// @get Reads the count.\nstatic property count: Int {\n// Also reads the count.\nget\n}\n}', 'document'),
             'property documentation duplicate setter': ('class Rejected {\n// @value Current count.\n// @set Writes the count.\nstatic property count: Int {\nget\n// Also writes the count.\nset\n}\n}', 'document'),
-            'property documentation markdown': ('class Rejected {\n// @value Current **count**.\nstatic property count: Int\n}', 'document'),
+            'property documentation markdown': ('class Rejected {\n// @value Current [count](https://example.com).\nstatic property count: Int\n}', 'document'),
             'property documentation unknown platform': ('class Rejected {\n// @value Current count.\n// @description Current count {@Unknown with a JVM binding}.\nstatic property count: Int\n}', 'document'),
             'property documentation suppression': ('class Rejected {\n// @value Current count.\n// @exclude\nstatic property count: Int\n}', 'document'),
             'property documentation delimiter': ('class Rejected {\n// @value Current count with /* delimiter.\nstatic property count: Int\n}', 'document'),
             'property documentation unusual whitespace': ('class Rejected {\n// @value Current\u0085count.\nstatic property count: Int\n}', 'document'),
+            'inline documentation unmatched emphasis': ('// Read *this text.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation triple delimiters': ('// Read ***this*** text.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation nested spans': ('// Read **the _nested_ description**.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation code within emphasis': ('// Read *the `sample` token*.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation empty code': ('// Read `   ` now.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation code with multiple delimiters': ('// Read ``this`` text.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation emphasis body spacing': ('// Read * this* now.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation touching delimiters': ('// Read *one*_two_ now.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation intraword delimiter': ('// Read pre*word*next now.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation bare underscore': ('// Read unmarked_value now.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation multiline span': ('// Read *first\n// and last* paragraphs.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation starting list': ('// * List item.\nclass Rejected { static fun test(): Int }', 'document|comment|span|list'),
+            'inline documentation split between sections': ('// Read *one{@Kotlin value}*.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation assembled touching spans': ('// *One*{@Java middle}_two_.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation assembled intraword span': ('// pre{@Java middle space }*word*.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation restricted markup in code': ('// Read `[link](url)` now.\nclass Rejected { static fun test(): Int }', 'document|comment|markup'),
             'unknown documented parameter': ('class Rejected {\n// @param[other] Input.\nstatic fun test(value: Int): Int\n}', 'document|comment|param'),
             'duplicate parameter documentation': ('class Rejected {\n// @param[value] First prose.\n// @param[value] Second prose.\nstatic fun test(value: Int): Int\n}', 'document|comment|param'),
             'empty parameter documentation': ('class Rejected {\n// @param[value]\n// @return A result.\nstatic fun test(value: Int): Int\n}', 'document|comment|param'),
@@ -1122,6 +1203,7 @@ def main(args, work):
                                         'QuotedNamesConsumer.kt', 'quoted_names.cpp', 'check',
                                         'PropertyDocs.lime', 'PropertyDocsConsumer.kt', 'property_docs.cpp',
                                         'PlatformDocs.lime', 'PlatformDocsConsumer.kt', 'platform_docs.cpp',
+                                        'InlineDocs.lime', 'InlineDocsConsumer.kt', 'inline_docs.cpp',
                                         'robolectric-classpath.init.gradle')], HERE),
         'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
         'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
@@ -1143,6 +1225,7 @@ def main(args, work):
         'documentation': oracle.documentation(),
         'property_documentation': oracle.property_documentation(),
         'platform_documentation': oracle.platform_documentation(),
+        'inline_documentation': oracle.inline_documentation(),
         'static_functional': oracle.static_functional(),
         'static_members': oracle.static_members(),
         'explicit_kotlin_names': oracle.explicit_names(),

@@ -29,6 +29,10 @@ The platform documentation case compares six output trees with single and
 shared platform labels, entirely nonselected prose, and bare Kotlin tags for
 nonselected parameter and return descriptions. It changes Kotlin, C++ and
 other-platform text independently and checks both generated source sets.
+The inline Markdown case compares seven output trees with asterisk and
+underscore emphasis, single-backtick code, platform selections, and structured
+property comments. It verifies exact delimiter spelling, code spaces, aliases,
+setter parameter names, and changes to common, selected and ignored text.
 The Kotlin naming fixture applies both name-only annotation forms across the
 supported declarations. It runs the renamed API and checks class filenames,
 JNI underscore escaping and overload suffixes, renamed parameter documentation,
@@ -66,8 +70,8 @@ Hamcrest from the same directory by default. Supply standalone jars with
 
 After running the upstream Robolectric suite once, use its cached dependencies
 to run the original 37 scalar tests and the static-member, property-documentation,
-platform-documentation, explicit-name, configured naming-rule and quoted-name
-consumers against both generators under Robolectric.
+platform-documentation, inline-documentation, explicit-name, configured naming-rule,
+and quoted-name consumers against both generators under Robolectric.
 The oracle compiles the original scalar tests and application with a temporary
 `BuildConfig` pointing at each host library. From the repository root, set
 `FUNCTIONAL_MAVEN_LOCAL` to the Maven local repository used for the upstream
