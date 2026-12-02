@@ -278,6 +278,54 @@ Keep later-stage items open until their broader acceptance gates pass.
   fresh A2h evidence and update the tested capability statement before claiming
   completion.
 
+## A2i bounded inline Markdown in scalar API documentation
+
+- [ ] Commit the A2i plan and this unchecked task list before implementation;
+  retain the requested Terra 6.1 xhigh implementation and independent Sol 6.1
+  xhigh review roles and unchanged production Mustache templates.
+- [ ] Admit only complete same-line, nonnested `*text*`, `_text_`, `**text**`,
+  `__text__` and single-backtick code spans within one common/platform section.
+  Enforce the documented ASCII prose boundaries, nonempty payloads and
+  emphasis edge-space restrictions. Preserve delimiter spelling and all code
+  payload spaces; allow literal asterisks/underscores in code payloads.
+- [ ] Reject bare/unmatched/empty/touching/intraword delimiters, runs longer
+  than two emphasis markers, nesting, mixed emphasis, code inside emphasis,
+  multiline and multiple-backtick spans. Keep links/references, images,
+  autolinks, HTML/entities, block Markdown, escapes, placeholders, suppression,
+  unsafe delimiters and unsupported whitespace rejected, including inside code.
+- [ ] Validate retained source sections before adapter projection, including
+  ignored platform sections, then validate all five assembled A2h projections
+  with the same span and existing paragraph/spacing/indentation/list guards.
+  Reject spans crossing section boundaries and invalid markup or block forms
+  created by branch concatenation. Preserve all prior documentation and API
+  declaration, naming, scalar and collision guards.
+- [ ] Match measured Flexmark inline spelling/spacing and paragraph
+  continuation behavior through native Kotlin and established C++ rendering.
+  Preserve target-specific comment presence, empty descriptions, bare child
+  tags and static Kotlin omission/C++ inclusion of property `@description`.
+  Render original Kotlin, JNI and C++ Mustache templates unchanged.
+- [ ] Compare complete JVM and Rust MAIN/COMMON trees, accompanying C++ and
+  runtime files for every delimiter, separated spans, punctuation boundaries,
+  code spacing/literal markers/`null`, paragraphs, multiline/block source
+  comments and LF/CRLF. Cover every existing documentation location/property
+  block, default/explicit/read-only accessors, aliases and setter naming rules.
+- [ ] Compare formatted prose combined with every A2h label/shared list,
+  repeated and common sections, target-only/ignored-only comments and empty
+  projections with visible siblings. Mutate Kotlin-only, Cpp-only and ignored
+  payloads independently and assert exact changed/unchanged trees and expected
+  upstream omissions; expected output remains verifier input only.
+- [ ] Compile all emitted Kotlin and JNI/C++; execute the documented API for
+  both generators through host JNI and offline Robolectric and link both
+  Android API 24 ABIs with checked exports. Retain the original scalar tests
+  and every prior positive acceptance case.
+- [ ] Verify mixed-input no-write failures for every new span guard, invalid
+  ignored-platform prose and invalid assembled projections. Retain prior
+  negatives except exact newly admitted forms. Pass formatting, offline
+  all-target Clippy, Rust/Python tests, release build, live template checks and
+  retained C++ comparisons. Complete independent Sol 6.1 xhigh review, record
+  fresh A2i evidence and update the tested capability statement before claiming
+  completion.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with broader escaped identifiers, duplicate type disambiguation,

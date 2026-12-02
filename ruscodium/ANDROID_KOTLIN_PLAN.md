@@ -498,6 +498,93 @@ Commit this plan and the unchecked task list before Terra 6.1 xhigh
 implementation. Markdown/reference formatting, general platform documentation
 and non-documentation platform semantics remain separate increments.
 
+### A2i: bounded inline Markdown in scalar API documentation
+
+At the completed A2h baseline `efdca86b8`, admit a bounded subset of inline
+Markdown in the existing scalar API documentation: emphasis spelled `*text*`
+or `_text_`, strong emphasis spelled `**text**` or `__text__`, and code spans
+spelled with one opening and one closing backtick. Each span must be complete
+on one source line and wholly contained in one common or platform-selected
+comment section. Emphasis bodies contain nonempty plain prose with no leading
+or trailing ASCII space and no emphasis or code delimiters. Code bodies contain
+at least one non-space character, may include ASCII spaces and literal `*` or
+`_`, and contain no backticks. Preserve all code-payload spaces and the user's
+choice of delimiter; do not normalize underscores into asterisks or trim code
+payloads. Multiple spans may occur in prose, separated by prose or spaces.
+
+Use explicit prose boundaries rather than a general CommonMark delimiter
+algorithm. An opening delimiter begins a line or follows an ASCII space or
+ASCII punctuation other than `*`, `_` or backtick; a closing delimiter ends a
+line or precedes the same boundary characters. Earlier forbidden prose
+characters other than the admitted span markers remain forbidden at boundaries
+and in every payload. Reject
+intraword delimiter forms, touching span delimiters, unmatched or empty spans,
+delimiter runs longer than two asterisks/underscores outside code, nested or
+mixed emphasis, code nested in emphasis, multiline spans and multiple-backtick
+code. These valid upstream forms remain unsupported in this increment. A bare asterisk,
+underscore or backtick outside an admitted span remains unsupported.
+
+Apply the extension to class and constant prose, static method descriptions,
+structured and attached parameter/return prose, ordinary property and attached
+accessor prose, and A2g's `@value`, `@description`, `@get` and `@set` blocks.
+Retain the existing locations, nonempty source body and required value rules,
+duplicate-documentation and read-only setter guards. Keep A2h's exact labels,
+same-line platform syntax, ordered selection and empty target projections.
+Inspect every retained common and platform section, including ignored Java,
+Swift and Dart sections, before adapter projection can discard source text.
+Then validate each of the five assembled platform projections with the same
+span grammar and existing paragraph, spacing, indentation and list guards.
+Removing branches must not create touching delimiters, intraword spans,
+unbalanced markup or a block construct. Spans split across section boundaries
+remain unsupported even when a particular final projection would be valid.
+
+Continue rejecting Markdown links and references, including `[Type]`, inline
+and reference links, images and autolinks; HTML, entities, headings, lists,
+quotes, tables, thematic breaks, fenced/indented code and general escaping;
+placeholders, suppression, unsafe comment delimiters and unsupported controls
+or whitespace. The inline code scope does not relax these restrictions.
+Preserve all existing scalar, declaration, naming, annotation, signature and
+collision guards and fail before any output write for unsupported input.
+
+Render the original Kotlin, JNI and C++ Mustache templates unchanged. Upstream
+Kotlin and C++ use the same default Flexmark 0.64.8 formatter for this admitted
+markup. Live probes preserve the exact single/double emphasis delimiters,
+single-backtick spelling and code-payload spaces, while removing paragraph
+continuation indentation. Keep the existing Kotlin native rendering path if
+these measured semantics suffice; add only native normalization required by
+fresh parity evidence. Reuse the established C++ native comment renderer and
+guard its wider supported behavior against regressions. Preserve target
+comment presence, empty description and bare parameter/return lines, and the
+static Kotlin omission/C++ inclusion of property `@description` independently
+of its formatting.
+
+Extend the whole-output live JVM oracle with every admitted delimiter form,
+multiple separated spans, punctuation boundaries, literal code asterisks and
+underscores, code-payload spacing and `null`, paragraph continuation,
+multiline/block source comments and LF/CRLF equivalents. Cover each existing
+documentation location and structured property block, all accessor forms,
+explicit Kotlin aliases and setter naming rules. Combine spans with every A2h
+label/shared list, repeated sections, common prose, target-only and ignored-only
+comments, and empty target projections with visible sibling prose. Mutate
+formatted Kotlin-only, Cpp-only and ignored-platform payloads independently
+and assert exact changed or unchanged trees and upstream omissions. Compare
+every MAIN and COMMON path, source set and byte, including accompanying C++ and
+the complete common runtime; expected files remain verifier inputs only.
+
+Compile every generated Kotlin and JNI/C++ source. Exercise the documented
+static API through host JNI with `-Xcheck:jni` and offline Robolectric for both
+generators, then link native output for NDK r24 `arm64-v8a` and `x86_64` at API
+24 with checked exports. Retain the original scalar functional suite and all
+prior positives. Add mixed-input no-write failures for each new span guard,
+invalid ignored-platform payloads and invalid projections created by A2h
+concatenation, and retain prior negatives except exact forms admitted here.
+Pass formatting, offline all-target Clippy, Rust/Python tests, release build,
+live template and retained C++ regression gates and an independent Sol 6.1
+xhigh review. Record fresh A2i evidence and update the tested capability
+statement before claiming completion. Commit this plan and the unchecked task
+list before Terra 6.1 xhigh implementation; broader Markdown and reference
+formatting remain separate increments.
+
 Duplicate type disambiguation remains deferred. Upstream
 `KotlinNameResolver.buildDuplicateNames()` groups emitted nested type names
 across packages, and its results qualify non-basic type references and suppress
