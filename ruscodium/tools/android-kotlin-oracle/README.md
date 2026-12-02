@@ -112,5 +112,6 @@ The checked-in evidence covers the [initial scalar release](results/a1-evidence.
 [explicit Kotlin names](results/a2d-evidence.json),
 [Kotlin naming-rule files](results/a2e-evidence.json),
 [quoted LIME source names](results/a2f-evidence.json),
-[structured property documentation](results/a2g-evidence.json), and
-[platform-specific documentation](results/a2h-evidence.json).
+[structured property documentation](results/a2g-evidence.json),
+[platform-specific documentation](results/a2h-evidence.json), and
+[inline Markdown documentation](results/a2i-evidence.json).
