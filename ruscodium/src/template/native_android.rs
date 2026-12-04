@@ -117,6 +117,21 @@ pub(crate) fn lime_descriptor(name: &str) -> Result<&'static str, String> {
     };
     basic_descriptor(id)
 }
+pub(crate) fn basic_type_names(descriptor: &str) -> (&'static str, &'static str) {
+    match descriptor {
+        "V" => ("Unit", "void"),
+        "B" => ("Byte", "jbyte"),
+        "S" => ("Short", "jshort"),
+        "I" => ("Int", "jint"),
+        "J" => ("Long", "jlong"),
+        "Z" => ("Boolean", "jboolean"),
+        "F" => ("Float", "jfloat"),
+        "D" => ("Double", "jdouble"),
+        "Ljava/lang/String;" => ("String", "jstring"),
+        "[B" => ("ByteArray", "jbyteArray"),
+        _ => unreachable!("supported basic descriptors are exhaustive"),
+    }
+}
 impl Resolver {
     pub(crate) fn new(
         g: &Graph,
@@ -216,19 +231,7 @@ impl Resolver {
         Ok(self.overloaded.contains(id))
     }
     fn basic(&self, id: &str) -> Result<&'static str, String> {
-        let (k, j) = match basic_descriptor(id)? {
-            "V" => ("Unit", "void"),
-            "B" => ("Byte", "jbyte"),
-            "S" => ("Short", "jshort"),
-            "I" => ("Int", "jint"),
-            "J" => ("Long", "jlong"),
-            "Z" => ("Boolean", "jboolean"),
-            "F" => ("Float", "jfloat"),
-            "D" => ("Double", "jdouble"),
-            "Ljava/lang/String;" => ("String", "jstring"),
-            "[B" => ("ByteArray", "jbyteArray"),
-            _ => unreachable!("supported basic descriptors are exhaustive"),
-        };
+        let (k, j) = basic_type_names(basic_descriptor(id)?);
         Ok(match self.target {
             Target::Kotlin => k,
             Target::Jni => j,

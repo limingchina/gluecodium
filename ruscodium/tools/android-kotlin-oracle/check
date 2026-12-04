@@ -685,6 +685,7 @@ class StringShadow {
         use_blob.write_text('''package sample.blobs
 class UseBlob {
     static fun use_name(@Kotlin("byteArray") position: Int, data: Blob): Blob
+    static fun use_byte(byte: Int, value: Byte): Blob
 }
 ''', encoding='utf-8')
         shadow_class = shadow / 'CustomBytes.lime'
@@ -695,6 +696,8 @@ class UseBlob {
         diagnostic = self.run(self.args.cxx, '-std=c++17', '-x', 'c++', '-fsyntax-only',
                               f'-I{self.args.java_home / "include"}', f'-I{self.args.java_home / "include/linux"}',
                               shadow_header, failure='jbyteArray.*not a type|unknown type name.*jbyteArray').strip()
+        if not re.search(r'\bjbyte\b.*not a type|unknown type name.*\bjbyte\b', diagnostic):
+            raise ValueError('JVM reference no longer reproduces the scalar JNI typedef shadow')
         classes = shadow / 'classes'
         self.compile_kotlin(classes, sorted(p for directory in (main, common) for p in directory.rglob('*.kt')))
         descriptors = self.run(self.javap, '-classpath', classes, '-s', 'com.example.sample.blobs.UseBlob').strip()
@@ -1190,6 +1193,8 @@ class ShadowedProperty {
             'Blob overload with widened scalar collision': ('class Rejected { static fun test(value: Blob, n: UByte): Int static fun test(value: Blob, n: Short): Blob }', 'collision|duplicate|overload'),
             'byteArray hides later JNI parameter type': ('class Rejected { static fun test(byte_array: Int, data: Blob): Blob }', 'jbyteArray|shadow'),
             'aliased byteArray hides later JNI parameter type': ('class Rejected { static fun test(@Kotlin("byteArray") first: Blob, data: Blob): Blob }', 'jbyteArray|shadow'),
+            'byte hides later JNI parameter type': ('class Rejected { static fun test(byte: Int, data: Byte): Blob }', 'jbyte typedef'),
+            'aliased boolean hides later JNI parameter type': ('class Rejected { static fun test(@Kotlin("boolean") first: Int, data: Boolean): Blob }', 'jboolean typedef'),
             'ByteArray shadows Kotlin Blob type': ('class ByteArray {}\nclass Rejected { static fun test(): Blob }', 'ByteArray.*shadow'),
             'nullable String parameter': ('class Rejected { static fun test(value: String?): Int }', 'scalar|type|nullable'),
             'nullable String result': ('class Rejected { static fun test(): String? }', 'scalar|type|nullable'),

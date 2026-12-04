@@ -402,6 +402,8 @@ fn blob_scope_and_ordered_typedef_shadow_are_checked() {
         "class Service { const value: Blob = {}\n }",
         "class Service { static fun f(byte_array: Int, value: Blob) }",
         r#"class Service { static fun f(@Kotlin("byteArray") first: Int, value: Blob) }"#,
+        "class Service { static fun f(byte: Int, value: Byte): Blob }",
+        r#"class Service { static fun f(@Kotlin("boolean") first: Int, flag: Boolean): Blob }"#,
         r#"class Service { @Kotlin("same") static fun a(value: Blob) @Kotlin("same") static fun b(value: Blob) }"#,
         r#"class Service { @Kotlin("same") static fun a(value: UByte) @Kotlin("same") static fun b(value: Short) }"#,
     ] {
@@ -415,6 +417,8 @@ fn blob_scope_and_ordered_typedef_shadow_are_checked() {
         "class Service { static fun f(value: Blob, byte_array: Int): Blob }",
         "class Service { static fun f(byte_array: Int): Blob }",
         "class Service { static fun f(byte_array: Int, value: String) }",
+        "class Service { static fun f(value: Byte, byte: Int): Blob }",
+        "class Service { static fun f(byte: Int, value: Blob): Blob }",
     ] {
         validate(&model(source), &Options::default()).unwrap();
     }

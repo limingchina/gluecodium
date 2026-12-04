@@ -1150,8 +1150,6 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     let mut cpp_params = BTreeSet::new();
                     let mut signature = String::new();
                     let mut cpp_signature = Vec::new();
-                    let mut jstring_hidden = false;
-                    let mut jbyte_array_hidden = false;
                     for param in &method.params {
                         let explicit_param_name = plain(param, true)?;
                         documentation(param, DocumentationKind::Plain)?;
@@ -1159,6 +1157,21 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             Some(n) => n,
                             None => kotlin_name(&rules, "parameter", &param.name, false)?,
                         };
+                        let param_type = param.ty.as_ref().ok_or("missing parameter type")?;
+                        validate_type(param_type, TypePosition::MethodParameter)?;
+                        let descriptor =
+                            crate::template::native_android::lime_descriptor(&param_type.name)?;
+                        let (_, jni_type) =
+                            crate::template::native_android::basic_type_names(descriptor);
+                        // The JNI template prefixes every parameter name with `j`.
+                        if jni_type
+                            .strip_prefix('j')
+                            .is_some_and(|name| params.contains(name))
+                        {
+                            return Err(format!(
+                                "earlier JNI parameter shadows the {jni_type} typedef"
+                            ));
+                        }
                         if !safe_jni_parameter(&param_name) || !params.insert(param_name.clone()) {
                             return Err(format!(
                                 "reserved or duplicate parameter name: {param_name}"
@@ -1177,21 +1190,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                                 "reserved or colliding C++ parameter name: {cpp_param}"
                             ));
                         }
-                        let param_type = param.ty.as_ref().ok_or("missing parameter type")?;
-                        validate_type(param_type, TypePosition::MethodParameter)?;
-                        if param_type.name == "String" && jstring_hidden {
-                            return Err("earlier JNI parameter shadows the jstring typedef".into());
-                        }
-                        if param_type.name == "Blob" && jbyte_array_hidden {
-                            return Err(
-                                "earlier JNI parameter shadows the jbyteArray typedef".into()
-                            );
-                        }
-                        jstring_hidden |= param_name == "string";
-                        jbyte_array_hidden |= param_name == "byteArray";
-                        signature.push_str(crate::template::native_android::lime_descriptor(
-                            &param_type.name,
-                        )?);
+                        signature.push_str(descriptor);
                         cpp_signature.push(param_type.name.clone());
                     }
                     if params.iter().any(|p| params.contains(&format!("j{p}"))) {
