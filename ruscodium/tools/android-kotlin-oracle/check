@@ -18,7 +18,8 @@ RUST = REPO / 'ruscodium'
 TEMPLATES = REPO / 'gluecodium/src/main/resources/templates'
 JVM_LIB = REPO / 'gluecodium/build/install/gluecodium/lib'
 FUNCTIONAL = REPO / 'functional-tests/functional'
-STATIC_CLASSES = ('StaticIntMethods', 'StaticBooleanMethods', 'StaticFloatDoubleMethods', 'StaticStringMethods')
+STATIC_CLASSES = ('StaticIntMethods', 'StaticBooleanMethods', 'StaticFloatDoubleMethods', 'StaticStringMethods',
+                  'StaticByteArrayMethods')
 ARCHITECTURES = {
     'aarch64-linux-android24': 'AArch64',
     'x86_64-linux-android24': 'Advanced Micro Devices X86-64',
@@ -590,6 +591,122 @@ class StringShadow {
                                      'header_sha256': digest(shadow_header.read_bytes()),
                                      'diagnostic': shadow_diagnostic}, **runtime}
 
+    def blob_methods(self):
+        folder = self.work / 'blob-methods'
+        folder.mkdir()
+        source = HERE / 'BlobProbe.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        kotlin = 'android-kotlin/com/example/sample/blobs/BlobProbe.kt'
+        header = 'cpp/include/sample/blobs/BlobProbe.h'
+        jni = 'android-kotlin/jni/com_example_sample_blobs_BlobProbe.cpp'
+        prefix = 'Java_com_example_sample_blobs_BlobProbe_'
+        exports = {prefix + name for name in ('relay_1value__', 'relay_1value__I', 'relay_1value___3B',
+                                              'relay_1value___3BI', 'relay_1value__I_3B',
+                                              'relay_1value__Ljava_lang_String_2', 'joined', 'byteCount',
+                                              'rewrite', 'consume', 'received', 'nullNative', 'getCalls', 'setCalls')}
+        code = (native[0] / kotlin).read_text(encoding='utf-8')
+        if ('@param source_bytes Bytes to pass through JNI.' not in code
+                or 'fun relay_value(source_bytes: ByteArray)' not in code):
+            raise ValueError('Blob parameter naming and documentation disagree')
+        native_jni = (native[0] / jni).read_text(encoding='utf-8')
+        for expected in (*sorted(exports), '#include "ArrayConversionUtils.h"', 'make_non_releasing_ref(jsource_bytes)',
+                         'TypeId<::std::shared_ptr< ::std::vector< uint8_t > >>{}',
+                         'convert_to_jni(_jenv, _result).release()'):
+            if expected not in native_jni:
+                raise ValueError(f'Blob JNI implementation did not include {expected!r}')
+
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('Blob flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+
+        variants = {}
+        for name, text, options in (
+            ('type', original.replace('byte_count(input: Blob)', 'byte_count(input: Int)'), DEFAULT_OPTIONS),
+            ('declaration', original.replace('static fun joined(', 'static fun merge('), DEFAULT_OPTIONS),
+            ('parameter', original.replace('@param[input]', '@param[payload]')
+                                  .replace('@Kotlin("source_bytes") input:', '@Kotlin("source_bytes") payload:'),
+             DEFAULT_OPTIONS),
+            ('alias', original.replace('"source_bytes"', '"binary_value"').replace('"relay_value"', '"relay_renamed"'),
+             DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS),
+            ('rules', original, DEFAULT_OPTIONS),
+            ('other-package', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_text(text, encoding='utf-8')
+            sources = [lime]
+            rules = None
+            if name == 'rules':
+                rules = case / 'kotlin.properties'
+                rules.write_text('parameter.prefix=next\nmethod.prefix=call\n', encoding='ascii')
+            if name == 'other-package':
+                other = case / 'OtherBytes.lime'
+                other.write_text('package sample.separate\n@Kotlin("ByteArray") class OtherBytes {}\n', encoding='utf-8')
+                sources.append(other)
+            outputs, _, output = self.compare_generation(case, sources, options, rules)
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+            if name in ('alias', 'rules'):
+                for source_set in ('MAIN', 'COMMON'):
+                    compare(f'Blob {name} C++ {source_set}',
+                            {p: v for p, v in files[source_set].items() if p.startswith('cpp/')},
+                            {p: v for p, v in outputs[source_set].items() if p.startswith('cpp/')})
+                if all(outputs['MAIN'][path] == files['MAIN'][path] for path in (kotlin, jni)):
+                    raise ValueError(f'Blob {name} did not change Kotlin/JNI output')
+            elif name in ('type', 'declaration', 'parameter') and outputs['MAIN'][header] == files['MAIN'][header]:
+                raise ValueError(f'Blob {name} did not change the C++ header')
+            elif name == 'other-package':
+                if ('android-kotlin/com/example/sample/separate/ByteArray.kt' not in outputs['MAIN']
+                        or any(outputs['MAIN'][path] != files['MAIN'][path] for path in (kotlin, header, jni))):
+                    raise ValueError('a separate ByteArray class affected the Blob bindings')
+            if name == 'rules':
+                configured = (output[0] / kotlin).read_text(encoding='utf-8')
+                for expected in ('fun relay_value(source_bytes: ByteArray)', 'fun callConsume(nextInput: ByteArray)',
+                                 'fun callJoined(nextLeft: ByteArray, nextRight: ByteArray, byteArray: Int)'):
+                    if expected not in configured:
+                        raise ValueError(f'Blob naming rules did not emit {expected!r}')
+
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'BlobProbeConsumer.kt', HERE / 'blob_probe.cpp', exports)
+        for generator in ('jvm', 'native'):
+            classes = folder / f'{generator}-build/classes'
+            descriptors = self.run(self.javap, '-classpath', classes, '-s', 'com.example.sample.blobs.BlobProbe')
+            for expected in ('([B)[B', '([BI)[B', '(I[B)[B', '()[B', '([B)V', '([B[BI)[B',
+                             '(Ljava/lang/String;)Ljava/lang/String;', '(I)I'):
+                if f'descriptor: {expected}\n' not in descriptors:
+                    raise ValueError(f'{generator} Kotlin compiler omitted Blob descriptor {expected!r}')
+            runtime[generator]['javap'] = descriptors.strip()
+
+        shadow = folder / 'shadowed-types'
+        shadow.mkdir()
+        use_blob = shadow / 'UseBlob.lime'
+        use_blob.write_text('''package sample.blobs
+class UseBlob {
+    static fun use_name(@Kotlin("byteArray") position: Int, data: Blob): Blob
+}
+''', encoding='utf-8')
+        shadow_class = shadow / 'CustomBytes.lime'
+        shadow_class.write_text('package sample.b_lobs\n@Kotlin("ByteArray") class CustomBytes {}\n', encoding='utf-8')
+        main, common = shadow / 'main', shadow / 'common'
+        self.reference([use_blob, shadow_class], main, common, DEFAULT_OPTIONS)
+        shadow_header = main / 'android-kotlin/jni/com_example_sample_blobs_UseBlob.h'
+        diagnostic = self.run(self.args.cxx, '-std=c++17', '-x', 'c++', '-fsyntax-only',
+                              f'-I{self.args.java_home / "include"}', f'-I{self.args.java_home / "include/linux"}',
+                              shadow_header, failure='jbyteArray.*not a type|unknown type name.*jbyteArray').strip()
+        classes = shadow / 'classes'
+        self.compile_kotlin(classes, sorted(p for directory in (main, common) for p in directory.rglob('*.kt')))
+        descriptors = self.run(self.javap, '-classpath', classes, '-s', 'com.example.sample.blobs.UseBlob').strip()
+        if 'descriptor: (ILcom/example/sample/blobs/ByteArray;)Lcom/example/sample/blobs/ByteArray;' not in descriptors:
+            raise ValueError('JVM reference no longer reproduces the local ByteArray type shadow')
+        print('Blob methods: all eight output trees match, copy and lifetime checks pass, and both Android links pass',
+              flush=True)
+        return {'outputs': files, 'variants': variants, 'shadowed_types': {
+            'inputs': file_hashes([use_blob, shadow_class], folder), 'header_sha256': digest(shadow_header.read_bytes()),
+            'jni_diagnostic': diagnostic, 'javap': descriptors,
+        }, **runtime}
+
     def static_functional(self):
         folder = self.work / 'static-functional'
         folder.mkdir()
@@ -604,10 +721,9 @@ class StringShadow {
                    'kotlin_internal_package': ['lorem', 'ipsum'],
                    'cpp_internal_namespace': ['lorem_ipsum', 'test'],
                    'copyright_header': copyright_file.read_text(encoding='utf-8')}
-        files, jvm, native = self.compare_generation(folder, sources, options)
         test_classes = [f'{test_package}.{name}Test' for name in STATIC_CLASSES]
-        test_count = 41
-        string_test = tests[-1]
+        test_count = 45
+        string_test = tests[-2]
         retained, marker, deferred = string_test.read_bytes().partition(b'    @org.junit.Test\n    fun stringRef() {')
         if (not marker or retained.count(b'    @org.junit.Test\n') != 4 or b'@org.junit.Test' in deferred
                 or b'CppRefReturnType.stringRef()' not in deferred or not deferred.strip().endswith(b'}\n}')):
@@ -615,7 +731,28 @@ class StringShadow {
         projection = folder / 'robolectric-tests' / string_test.name
         projection.parent.mkdir()
         projection.write_bytes(retained + b'}\n')
-        active_tests = [*tests[:-1], projection]
+        blob_dir = folder / 'blob-projection'
+        blob_dir.mkdir()
+
+        def project_blob_tail(original, boundary, last_line, required):
+            retained, marker, deferred = original.read_bytes().partition(boundary)
+            if not marker or not deferred.rstrip().endswith(last_line) or any(t not in deferred for t in required):
+                raise ValueError(f'unexpected deferred Blob members in {original}')
+            projected = blob_dir / original.name
+            projected.write_bytes(retained + last_line + b'\n')
+            return projected
+
+        blob_lime = project_blob_tail(sources[-1], b'    struct StructWithBlob {', b'}',
+                                      (b'static fun reverseBlobInStruct(',))
+        blob_cpp = project_blob_tail(handwritten[-1], b'StaticByteArrayMethods::StructWithBlob\n',
+                                     b'}  // namespace test', (b'StaticByteArrayMethods::reverse_blob_in_struct(',))
+        blob_test = project_blob_tail(tests[-1], b'    @org.junit.Test\n    fun reverseBlobInStruct_smallBlob() {',
+                                      b'}', (b'fun reverseBlobInStruct_emptyBlob()',))
+        if (blob_test.read_bytes().count(b'    @org.junit.Test\n') != 4
+                or tests[-1].read_bytes().count(b'    @org.junit.Test\n') != 6):
+            raise ValueError('Blob projection must retain four tests and omit the two struct tests')
+        active_tests = [*tests[:-2], projection, blob_test]
+        files, jvm, native = self.compare_generation(folder, [*sources[:-1], blob_lime], options)
         deps = (self.args.junit_jar or self.args.kotlin_lib / 'junit-4.13.2.jar',
                 self.args.hamcrest_jar or self.args.kotlin_lib / 'hamcrest-core-1.3.jar')
         if not all(dep.is_file() for dep in deps):
@@ -660,7 +797,9 @@ object BuildConfig {
                            'Java_com_here_android_test_StaticBooleanMethods_returnInvertedBoolean',
                            'Java_com_here_android_test_StaticFloatDoubleMethods_returnFloat',
                            'Java_com_here_android_test_StaticStringMethods_returnInputString',
-                           'Java_com_here_android_test_StaticStringMethods_concatenateStrings'}
+                           'Java_com_here_android_test_StaticStringMethods_concatenateStrings',
+                           'Java_com_here_android_test_StaticByteArrayMethods_returnInputByteBuffer',
+                           'Java_com_here_android_test_StaticByteArrayMethods_concatenateByteBuffers'}
         results = {}
         for label, (main, common) in [('jvm', jvm), ('native', native)]:
             output = folder / f'{label}-build'
@@ -669,7 +808,7 @@ object BuildConfig {
             kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
             implementation = sorted(p for directory in (main, common) for p in directory.rglob('*.cpp'))
             self.compile_kotlin(classes, [*kotlin, *host_tests, runner], deps)
-            library, android = self.build_native(output, main, common, [*implementation, *handwritten],
+            library, android = self.build_native(output, main, common, [*implementation, *handwritten[:-1], blob_cpp],
                                                  android_exports if label == 'native' else ())
             classpath = os.pathsep.join(map(str, (classes, self.stdlib, *deps)))
             result = self.run(self.java, '-Xcheck:jni', '-cp', classpath, 'StaticTestRunnerKt', library, *test_classes)
@@ -696,6 +835,9 @@ object BuildConfig {
                 'robolectric_sources': {str(p): digest(p.read_bytes()) for p in robolectric_sources},
                 'projected_string_test': file_hashes([projection], folder),
                 'deferred_test': f'{test_package}.StaticStringMethodsTest.stringRef',
+                'projected_blob_sources': file_hashes([blob_lime, blob_cpp, blob_test], folder),
+                'deferred_blob_tests': [f'{test_package}.StaticByteArrayMethodsTest.reverseBlobInStruct_{name}'
+                                        for name in ('smallBlob', 'emptyBlob')],
                 'options_sha256': digest((folder / 'options.json').read_bytes()),
                 'junit_libraries': {p.name: digest(p.read_bytes()) for p in deps},
                 'outputs': files, **results}
@@ -1036,7 +1178,19 @@ class ShadowedProperty {
         expected = manifest(main)
         cases = {
             'nullable scalar': ('class Rejected { static fun test(value: Int?): Int }', 'nullable|scalar|type'),
-            'blob scalar': ('class Rejected { static fun test(value: Blob): Int }', 'scalar|type'),
+            'Date method type': ('class Rejected { static fun test(value: Date): Int }', 'scalar|type'),
+            'nullable Blob parameter': ('class Rejected { static fun test(value: Blob?): Int }', 'scalar|type|nullable'),
+            'nullable Blob result': ('class Rejected { static fun test(): Blob? }', 'scalar|type|nullable'),
+            'Blob property': ('class Rejected {\nstatic property value: Blob\n}', 'property|scalar|type'),
+            'Blob constant': ('class Rejected {\nconst value: Blob = []\n}', 'constant|type'),
+            'Blob collection': ('class Rejected { static fun test(value: List<Blob>): Int }', 'scalar|type'),
+            'Blob through type alias': ('typealias Data = Blob\nclass Rejected { static fun test(value: Data): Int }', 'scalar|type|class|typealias'),
+            'Blob annotation': ('class Rejected { static fun test(value: @Cpp(Type="void*") Blob): Int }', 'scalar|type|annotation'),
+            'Blob overloaded only by return type': ('class Rejected { static fun test(value: Blob): Int static fun test(value: Blob): Blob }', 'collision|duplicate|overload'),
+            'Blob overload with widened scalar collision': ('class Rejected { static fun test(value: Blob, n: UByte): Int static fun test(value: Blob, n: Short): Blob }', 'collision|duplicate|overload'),
+            'byteArray hides later JNI parameter type': ('class Rejected { static fun test(byte_array: Int, data: Blob): Blob }', 'jbyteArray|shadow'),
+            'aliased byteArray hides later JNI parameter type': ('class Rejected { static fun test(@Kotlin("byteArray") first: Blob, data: Blob): Blob }', 'jbyteArray|shadow'),
+            'ByteArray shadows Kotlin Blob type': ('class ByteArray {}\nclass Rejected { static fun test(): Blob }', 'ByteArray.*shadow'),
             'nullable String parameter': ('class Rejected { static fun test(value: String?): Int }', 'scalar|type|nullable'),
             'nullable String result': ('class Rejected { static fun test(): String? }', 'scalar|type|nullable'),
             'String property': ('class Rejected {\nstatic property value: String\n}', 'property|scalar|type'),
@@ -1198,6 +1352,15 @@ class ShadowedProperty {
         }
         compare('class and package collision MAIN unchanged', expected, manifest(main))
         compare('class and package collision COMMON unchanged', expected, manifest(common))
+        blob_class = folder / 'BlobUse.lime'
+        source.write_text('package sample.re_jected\n@Kotlin("ByteArray") class CustomBytes {}\n', encoding='utf-8')
+        blob_class.write_text('package sample.rejected\nclass BlobUse { static fun test(input: Blob): Int }\n',
+                              encoding='utf-8')
+        name = 'aliased ByteArray shadows Blob across normalized package inputs'
+        outcome = self.native([accepted, source, blob_class], main, common, failure='ByteArray.*shadow')
+        outcomes[name] = {'inputs': file_hashes([source, blob_class], folder), 'diagnostic': outcome.strip()}
+        compare(f'{name} MAIN unchanged', expected, manifest(main))
+        compare(f'{name} COMMON unchanged', expected, manifest(common))
         control = folder / 'RuleControl.lime'
         control.write_text('package sample.control\nclass RuleControl { static fun enabled(): Boolean }\n',
                            encoding='utf-8')
@@ -1225,6 +1388,10 @@ class ShadowedProperty {
              'signature|overload|colli'),
             ('rule produces jstring typedef shadow', 'parameter.prefix=string\n',
              'class Rejected { static fun test(_: Int, text: String): String }', 'jstring|shadow'),
+            ('rule produces jbyteArray typedef shadow', 'parameter.prefix=byte\n',
+             'class Rejected { static fun test(array: Int, data: Blob): Blob }', 'jbyteArray|shadow'),
+            ('rule produces ByteArray local type shadow', 'type.suffix=Array\n',
+             'class byte {}\nclass Rejected { static fun test(): Blob }', 'ByteArray.*shadow'),
         ]
         for name, rules, declaration, error in rule_cases:
             rules_file.write_text(rules, encoding='ascii')
@@ -1319,6 +1486,7 @@ def main(args, work):
                                         'PlatformDocs.lime', 'PlatformDocsConsumer.kt', 'platform_docs.cpp',
                                         'InlineDocs.lime', 'InlineDocsConsumer.kt', 'inline_docs.cpp',
                                         'StringProbe.lime', 'StringProbeConsumer.kt', 'string_probe.cpp',
+                                        'BlobProbe.lime', 'BlobProbeConsumer.kt', 'blob_probe.cpp',
                                         'robolectric-classpath.init.gradle')], HERE),
         'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
         'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
@@ -1342,6 +1510,7 @@ def main(args, work):
         'platform_documentation': oracle.platform_documentation(),
         'inline_documentation': oracle.inline_documentation(),
         'string_methods': oracle.string_methods(),
+        'blob_methods': oracle.blob_methods(),
         'static_functional': oracle.static_functional(),
         'static_members': oracle.static_members(),
         'explicit_kotlin_names': oracle.explicit_names(),

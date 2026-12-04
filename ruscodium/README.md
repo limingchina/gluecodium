@@ -29,7 +29,7 @@ The JSON has `schema_version: 1`, ordered source files, declarations, type refer
 | Resolution | Global and nested type lookup, explicit imports and all enclosing scopes participate in ambiguity detection. Auxiliary files resolve but are not generated. Duplicate named declarations, duplicate parameter/member names, duplicate signatures including alias equivalents, basic type arity, alias/inheritance cycles, inheritance target kinds, field constructor references, throws target kinds, direct invalid Void positions and non-nullable null defaults are checked. This is a subset of JVM validators; defaults and constant references, platform filtering is incomplete. |
 | JSON | Versioned, deterministic output for a fixed set of canonical input paths. Source paths are absolute, so output differs when inputs are located elsewhere. |
 | C++ | Experimental single `api.hpp`, using LIME package components as C++ namespaces and LIME names as identifiers. Classes/interfaces use virtual methods, virtual destructors and `shared_ptr` references; named constructors become static factory declarations. Struct fields, enums without explicit values, aliases, lambdas, ordinary properties, primitives, strings, blobs, standard containers and nullable values have standalone C++17 mappings. Top-level cross-file dependencies are ordered. No Gluecodium runtime or ABI compatibility is claimed. |
-| Android/Kotlin | `compile-android-kotlin` generates Kotlin, JNI and C++ for the static scalar and String bindings described below. |
+| Android/Kotlin | `compile-android-kotlin` generates Kotlin, JNI and C++ for the static scalar, String and Blob bindings described below. |
 | Remaining targets | Java, Swift/CBridge and Dart/FFI are planned backends. |
 
 The preview C++ generator rejects annotations, external descriptors, throws, inheritance, explicit initializers, runtime types (`Date`, `Duration`, `Locale`), references to auxiliary or nested declarations, C++ reserved identifiers, and cyclic by-value dependencies. Some other constructs such as constants, struct instance methods and field constructors are also rejected. Ordered Set elements and Map keys are limited to non-null primitive, string, and enum types; aliases and value types are rejected because their ordering is not established. It renders before creating the output directory, so a backend diagnostic does not leave generated files. Nested declarations can be emitted, but references to them are currently rejected. The output is an API sketch rather than Gluecodium-compatible generated code. Do not use it for production integration.
@@ -82,9 +82,11 @@ omitted, both source sets go to `--output`. The command renders the original
 Mustache templates and runs without a JVM or the Android SDK.
 
 The command supports top-level final classes with static functions over
-non-null primitive scalars and `String`, including `Void` returns. Strings
-use `std::string` carrying JNI modified UTF-8 bytes at the C++ boundary.
-Overloads must have distinct
+non-null primitive scalars, `String` and `Blob`, including `Void` returns.
+Strings use `std::string` carrying JNI modified UTF-8 bytes. `Blob` maps to
+Kotlin `ByteArray` and C++ `std::shared_ptr<std::vector<uint8_t>>`. The JNI
+converters copy the bytes in both directions. A null native Blob pointer
+produces an empty Kotlin array. Overloads must have distinct
 Kotlin/JVM parameter descriptors after widening unsigned types. For example,
 `UByte` and `Short` both map to Kotlin `Short`. Supply the C++ method
 implementations when building the JNI library. An optional `--options` JSON

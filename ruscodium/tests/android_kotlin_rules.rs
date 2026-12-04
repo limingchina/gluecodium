@@ -344,3 +344,133 @@ fn string_scope_and_ordered_jni_typedef_shadow_are_checked_with_effective_names(
             .contains("jstring typedef")
     );
 }
+
+#[test]
+fn blob_methods_render_reference_conversion_and_ordered_descriptors() {
+    let m = model(
+        r#"class Service {
+        @Kotlin("relay_value") static fun relay(value: Blob): Blob
+        @Kotlin("relay_value") static fun relay(value: String): String
+        @Kotlin("relay_value") static fun relay(): Blob
+        @Kotlin("relay_value") static fun relay(value: Blob, count: Int): Blob
+        @Kotlin("relay_value") static fun relay(count: Int, value: Blob): Blob
+        static fun consume(left: Blob, right: Blob): Void
+    }"#,
+    );
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let find = |suffix: &str| {
+        &files
+            .iter()
+            .find(|f| f.path.to_string_lossy().ends_with(suffix))
+            .unwrap()
+            .contents
+    };
+    let kotlin = find("Service.kt");
+    assert!(
+        kotlin.contains("fun relay_value(value: ByteArray) : ByteArray"),
+        "{kotlin}"
+    );
+    let jni = find("com_example_sample_Service.cpp");
+    for expected in [
+        "#include \"ArrayConversionUtils.h\"",
+        "relay_1value___3B(",
+        "relay_1value__Ljava_lang_String_2(",
+        "relay_1value__(",
+        "relay_1value___3BI(",
+        "relay_1value__I_3B(",
+        "jbyteArray jleft, jbyteArray jright",
+        "::std::shared_ptr< ::std::vector< uint8_t > > value = ::jni::convert_from_jni(_jenv,",
+        "::jni::make_non_releasing_ref(jvalue)",
+        "::jni::TypeId<::std::shared_ptr< ::std::vector< uint8_t > >>{}",
+        "return ::jni::convert_to_jni(_jenv, _result).release();",
+    ] {
+        assert!(jni.contains(expected), "missing {expected:?} in {jni}");
+    }
+}
+
+#[test]
+fn blob_scope_and_ordered_typedef_shadow_are_checked() {
+    for source in [
+        "class Service { static fun f(value: Blob?) }",
+        "class Service { static fun f(): Blob? }",
+        "class Service { static property value: Blob\n }",
+        "class Service { const value: Blob = {}\n }",
+        "class Service { static fun f(byte_array: Int, value: Blob) }",
+        r#"class Service { static fun f(@Kotlin("byteArray") first: Int, value: Blob) }"#,
+        r#"class Service { @Kotlin("same") static fun a(value: Blob) @Kotlin("same") static fun b(value: Blob) }"#,
+        r#"class Service { @Kotlin("same") static fun a(value: UByte) @Kotlin("same") static fun b(value: Short) }"#,
+    ] {
+        assert!(
+            validate(&model(source), &Options::default()).is_err(),
+            "accepted {source}"
+        );
+    }
+    for source in [
+        "class Service { static fun f(byte_array: Blob) }",
+        "class Service { static fun f(value: Blob, byte_array: Int): Blob }",
+        "class Service { static fun f(byte_array: Int): Blob }",
+        "class Service { static fun f(byte_array: Int, value: String) }",
+    ] {
+        validate(&model(source), &Options::default()).unwrap();
+    }
+    let m = model("class Service { static fun f(byte_array: Int, value: Blob) }");
+    validate(&m, &options(&[("parameter", "lower_snake_case")])).unwrap();
+    assert!(validate(&m, &Options::default())
+        .unwrap_err()
+        .contains("jbyteArray typedef"));
+    let m = model("class Service { static fun f(array: Int, value: Blob) }");
+    assert!(validate(&m, &options(&[("parameter.prefix", "byte")]))
+        .unwrap_err()
+        .contains("jbyteArray typedef"));
+}
+
+#[test]
+fn blob_class_shadow_checks_all_normalized_packages_and_effective_names() {
+    let multi = |class: &str, blob_package: &str| Model {
+        schema_version: 1,
+        files: vec![
+            parse(
+                "class.lime",
+                &format!("package sample.foo_bar\n{class}"),
+                false,
+            )
+            .unwrap(),
+            parse(
+                "blob.lime",
+                &format!("package {blob_package}\nclass Service {{ static fun f(): Blob }}"),
+                false,
+            )
+            .unwrap(),
+        ],
+    };
+    let same = multi("class ByteArray {}", "sample.foobar");
+    assert!(validate(&same, &Options::default())
+        .unwrap_err()
+        .contains("ByteArray"));
+    let alias = multi(
+        r#"@Kotlin("ByteArray") class Something {}"#,
+        "sample.foobar",
+    );
+    assert!(validate(&alias, &Options::default())
+        .unwrap_err()
+        .contains("ByteArray"));
+    let renamed = multi("class BYTE {}", "sample.foobar");
+    assert!(validate(&renamed, &options(&[("type.suffix", "Array")]))
+        .unwrap_err()
+        .contains("ByteArray"));
+    validate(
+        &multi("class ByteArray {}", "sample.other"),
+        &Options::default(),
+    )
+    .unwrap();
+    validate(
+        &model("class ByteArray {}\nclass Service { static fun f(): String }"),
+        &Options::default(),
+    )
+    .unwrap();
+}

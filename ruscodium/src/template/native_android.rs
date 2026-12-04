@@ -93,6 +93,7 @@ fn basic_descriptor(id: &str) -> Result<&'static str, String> {
         "FLOAT" => Ok("F"),
         "DOUBLE" => Ok("D"),
         "STRING" => Ok("Ljava/lang/String;"),
+        "BLOB" => Ok("[B"),
         _ => Err(format!("unsupported Android/Kotlin basic type {id}")),
     }
 }
@@ -111,6 +112,7 @@ pub(crate) fn lime_descriptor(name: &str) -> Result<&'static str, String> {
         "Float" => "FLOAT",
         "Double" => "DOUBLE",
         "String" => "STRING",
+        "Blob" => "BLOB",
         _ => return Err(format!("unsupported Android/Kotlin type {name}")),
     };
     basic_descriptor(id)
@@ -224,6 +226,7 @@ impl Resolver {
             "F" => ("Float", "jfloat"),
             "D" => ("Double", "jdouble"),
             "Ljava/lang/String;" => ("String", "jstring"),
+            "[B" => ("ByteArray", "jbyteArray"),
             _ => unreachable!("supported basic descriptors are exhaustive"),
         };
         Ok(match self.target {

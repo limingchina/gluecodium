@@ -306,7 +306,7 @@ fn validate_type(t: &TypeRef, position: TypePosition) -> Result<(), String> {
     let supported = match t.name.as_str() {
         "Byte" | "UByte" | "Short" | "UShort" | "Int" | "UInt" | "Long" | "ULong" | "Boolean"
         | "Float" | "Double" => true,
-        "String" => position != TypePosition::ScalarValue,
+        "String" | "Blob" => position != TypePosition::ScalarValue,
         "Void" => position == TypePosition::MethodReturn,
         _ => false,
     };
@@ -800,6 +800,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
     let mut package_paths = BTreeSet::new();
     insert_package_paths(&mut package_paths, &duration_package);
     let mut constant_packages = BTreeSet::new();
+    let mut blob_packages = BTreeSet::new();
     for file in model
         .files
         .iter()
@@ -813,6 +814,21 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
             .any(|d| d.children.iter().any(|c| c.kind == "const"))
         {
             constant_packages.insert(package);
+        }
+        if file.declarations.iter().any(|class| {
+            class.children.iter().any(|method| {
+                method.kind == "fun"
+                    && (method
+                        .ty
+                        .as_ref()
+                        .is_some_and(|t| t.builtin && t.name == "Blob")
+                        || method
+                            .params
+                            .iter()
+                            .any(|p| p.ty.as_ref().is_some_and(|t| t.builtin && t.name == "Blob")))
+            })
+        }) {
+            blob_packages.insert(format!("{base_package}.{}", file.package.replace('_', "")));
         }
     }
     let mut classes = BTreeSet::new();
@@ -880,6 +896,9 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 }
                 if class_name == "JvmField" && constant_packages.contains(&api_package) {
                     return Err("class name JvmField shadows the Kotlin annotation".into());
+                }
+                if class_name == "ByteArray" && blob_packages.contains(&api_package) {
+                    return Err("class name ByteArray shadows the Kotlin Blob type".into());
                 }
                 let class_path = format!("{api_package}.{class_name}");
                 if package_paths.contains(&class_path) {
@@ -1132,6 +1151,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     let mut signature = String::new();
                     let mut cpp_signature = Vec::new();
                     let mut jstring_hidden = false;
+                    let mut jbyte_array_hidden = false;
                     for param in &method.params {
                         let explicit_param_name = plain(param, true)?;
                         documentation(param, DocumentationKind::Plain)?;
@@ -1162,7 +1182,13 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         if param_type.name == "String" && jstring_hidden {
                             return Err("earlier JNI parameter shadows the jstring typedef".into());
                         }
+                        if param_type.name == "Blob" && jbyte_array_hidden {
+                            return Err(
+                                "earlier JNI parameter shadows the jbyteArray typedef".into()
+                            );
+                        }
                         jstring_hidden |= param_name == "string";
+                        jbyte_array_hidden |= param_name == "byteArray";
                         signature.push_str(crate::template::native_android::lime_descriptor(
                             &param_type.name,
                         )?);
