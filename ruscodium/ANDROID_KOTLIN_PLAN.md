@@ -713,6 +713,131 @@ the unchecked A3a task list before Terra 6.1 xhigh implementation; commit
 implementation and verification separately and update the stacked PR for
 `ruscodium/android-kotlin` after the requested review.
 
+### A3b: non-null Blob static method conversions
+
+At the verified A3a baseline `0a4ed6b73`, add non-null built-in `Blob` to
+parameters and results of the existing non-throwing static methods. Permit
+Blob-only signatures, zero-argument Blob results, multiple Blobs and ordered
+mixtures with the admitted scalars and String, including Blob parameters on
+`Void` methods. Preserve all earlier methods, scalar properties/constants,
+explicit Kotlin names, naming rules, bounded quoted identifiers and admitted
+documentation. Blob properties/constants remain unsupported; keep the type
+guard dependent on declaration position. Nullable Blob, type aliases,
+structs/named values, collections, constructors, instance APIs, external
+conversion and additional annotations remain deferred. This slice does not
+complete A3 or general value conversion parity.
+
+Render the original production Kotlin, JNI and C++ Mustache templates without
+edits. Derive Blob as Kotlin `ByteArray`, JNI `jbyteArray`, JVM descriptor
+`[B` and the established C++
+`::std::shared_ptr< ::std::vector< uint8_t > >`. Blob takes the existing
+non-primitive JNI conversion branch. Extend the shared descriptor derivation
+used by validation, overload grouping and rendering; preserve every widened
+scalar, emitted-name, Kotlin/JVM, C++ signature and output-path collision
+guard. Compare and run overloads distinguished by Blob, String and scalars,
+including empty suffixes, argument ordering, repeated Blobs and effective
+Kotlin names containing underscores. JNI mangling must encode the Blob
+descriptor as `_3B`; inspect actual JVM `[B` descriptors and exported JNI
+names, rather than relying only on matching generated text.
+
+Use the ownership path already present in `jni/Implementation.mustache`:
+wrap incoming `jbyteArray` values with `make_non_releasing_ref`, invoke
+`convert_from_jni` with the native Blob `TypeId`, and return the converted
+local reference using `convert_to_jni(...).release()`. The unconditionally
+emitted COMMON `JniCppConversionUtils.h/.cpp` supplies the converter through
+the normal `ArrayConversionUtils.h` include. Blob adds no separate conversion
+file or named-type import. Preserve all MAIN/COMMON files, converter includes
+and generated runtime translation units; do not introduce a fixture-specific
+converter or runtime replacement.
+
+Preserve the actual byte-copy contract of that runtime. Incoming conversion
+uses `GetArrayLength`, allocates an owned `shared_ptr<vector<uint8_t>>`, and
+copies with `GetByteArrayRegion`. Outgoing conversion allocates a new
+`NewByteArray` and copies with `SetByteArrayRegion`. It does not pin or retain
+JVM array storage. A null native shared pointer returns an empty non-null
+array through `NewByteArray(0)`; preserve and verify that upstream behavior
+without expanding the accepted LIME surface to nullable Blob. Exercise empty,
+all 256 byte patterns, signed Kotlin Byte boundaries, the upstream 100,000-byte
+case, independently constructed native bytes and repeated calls under
+`-Xcheck:jni`. Prove copy independence in both directions: mutate native input
+storage without changing the caller's array, retain it beyond the JNI call
+while mutating the caller's array, and mutate a returned array without
+changing retained native storage or later returned arrays. Check that results
+are separate JVM arrays even when C++ returns the same shared pointer. Keep
+the original runtime's allocation/error/size behavior; these checks do not
+claim support for arrays beyond JVM/JNI limits or nullable Kotlin arguments.
+
+Validate generated JNI parameter declarations in order. An earlier effective
+Kotlin parameter name `byteArray` emits a variable named `jbyteArray`, which
+can hide the typedef required by a later Blob parameter. Reproduce the C++
+failure with unchanged live JVM output, then reject it before writes for
+default names, explicit aliases and naming rules. Retain harmless uses of
+`byteArray` when they hide no later Blob declaration, the corresponding
+String ordering guard, and all existing JNI parameter/local-name guards.
+
+Also guard package-local Kotlin type shadowing before output. A generated
+class whose effective name is `ByteArray` in a package containing admitted
+Blob parameters/results can bind the unqualified generated `ByteArray` type
+to that class, changing JVM signatures away from `[B`. Determine affected
+packages across the complete input model using emitted package names,
+including underscore normalization, and effective class names from explicit
+aliases or naming rules. Reproduce the upstream signature mismatch with
+compiled Kotlin and `javap`, and reject the conflict even when the class and
+Blob method appear in separate input files. Keep `ByteArray` class names
+accepted in packages without Blob method types. Do not solve this bounded
+case by editing templates, globally reserving the name or claiming general
+named-type disambiguation.
+
+Extend the existing combined `static_functional` live JVM oracle with the
+upstream `StaticByteArrayMethods` API. Its source contains the deferred nested
+`StructWithBlob` and `reverseBlobInStruct`, and its Kotlin suite contains two
+tests for that struct. Make documented temporary projections of the LIME,
+handwritten C++ and Kotlin test that remove only those declarations,
+definitions and two tests. Preserve the four admitted Blob methods, their
+documentation and all four remaining Kotlin test bodies, imports and
+assertions. Keep the upstream files unchanged, hash the originals and
+projections, use the same projections for both generators, and retain the
+struct cases explicitly for later parity work. Do not stub the deferred API
+or describe this as the complete original Blob suite. With the original 37
+scalar tests and four retained String tests, the combined model must pass
+45 host JUnit and offline Robolectric tests per generator through the existing
+temporary host/application setup adaptations.
+
+Add a separate bounded Blob probe and shared Kotlin/C++ consumer covering the
+copy/lifetime behavior, exact byte patterns, native empty/null-pointer
+results, mixed Blob/String/scalar overload dispatch, multiple ordered Blob
+arguments, Blob `Void` side effects, aliases and retained scalar
+properties/constants. Compare every MAIN/COMMON path, actual source set and
+exact byte with fresh JVM generation, including accompanying C++ and all
+common runtime files. Cover default/custom package and namespace options,
+explicit names and naming rules, plus independent Blob type,
+declaration/parameter-name and alias mutations with matching changed and
+unchanged trees. Expected files and manifests must never feed generation.
+Run a Blob case from another working directory with an empty `PATH` to retain
+the Java-free compiler contract.
+
+Compile every emitted Kotlin source and every generated JNI/C++ implementation
+for both generators. Run combined functional and probe consumers through host
+JNI and offline Robolectric with `-Xcheck:jni`. Link complete native output
+with undefined symbols forbidden using NDK r24 at API 24 for `arm64-v8a` and
+`x86_64`; verify architecture and Blob/ordered-overload exports. Keep host
+execution, Android native links and actual device execution labeled
+separately. This slice supplies no new device-execution evidence.
+
+Add mixed-input no-write failures for nullable Blob parameters/results, Blob
+properties/constants, Blob aliases/structs/collections, unsupported
+annotations, ordered `jbyteArray` shadowing and package-local `ByteArray`
+shadowing. Retain earlier negatives except the exact non-null method-Blob
+cases admitted here, including String-property/constant and nullable-String
+failures. Pass formatting, offline all-target Clippy, Rust/Python tests,
+release build, live template identity and retained C++ comparison gates.
+Obtain independent Sol 6.1 xhigh review, resolve material findings and record
+fresh A3b provenance and evidence before updating the tested capability claim.
+Commit this Sol 6.1 max plan and the unchecked A3b task list before Terra 6.1
+xhigh implementation. Commit implementation and verification separately, then
+update stacked PR #15 for `ruscodium/android-kotlin` after the requested
+review. All committed changes and evidence remain under `ruscodium/`.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at

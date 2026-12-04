@@ -383,6 +383,74 @@ Keep later-stage items open until their broader acceptance gates pass.
   gates. Complete independent Sol 6.1 xhigh review, resolve findings, record
   fresh A3a evidence and update the tested capability statement.
 
+## A3b non-null Blob static method conversions
+
+- [ ] Commit the Sol 6.1 max A3b plan and this unchecked task list before
+  implementation from verified baseline `0a4ed6b73`. Retain Terra 6.1 xhigh
+  implementation, independent Sol 6.1 xhigh review and unchanged production
+  Mustache templates. Commit implementation and verification separately,
+  update stacked PR #15 after review, and keep all committed work under
+  `ruscodium/`.
+- [ ] Admit only non-null built-in Blob parameters/results on existing
+  non-throwing static methods, including zero/multiple/mixed scalar/String/
+  Blob arguments and Blob parameters on `Void` methods. Preserve all prior
+  naming/documentation guards and scalar properties/constants. Keep nullable
+  Blob, Blob properties/constants, aliases, structs/named values, collections,
+  instance APIs, external conversion and additional annotations rejected.
+- [ ] Derive Kotlin `ByteArray`, JNI `jbyteArray`, JVM `[B` and established
+  C++ shared-vector Blob names natively. Reuse shared descriptor validation,
+  overload grouping/rendering and the existing non-primitive reference path.
+  Verify Blob suffix `_3B`, mixed/ordered/empty overloads, widened-scalar
+  collision guards, JVM descriptors with `javap` and actual JNI dispatch.
+- [ ] Preserve incoming non-releasing references, native `TypeId` conversion,
+  outgoing local-reference release, converter includes and all MAIN/COMMON
+  files/runtime implementations. Use unchanged `JniCppConversionUtils`
+  `GetByteArrayRegion`/`NewByteArray`/`SetByteArrayRegion` copies without a new
+  converter, pinning path or fixture-supplied runtime replacement.
+- [ ] Prove copy/lifetime independence using retained and mutated native
+  shared-vector storage and separately mutated JVM inputs/results. Check
+  separate result arrays when C++ returns the same shared pointer, empty
+  vectors and native null-pointer-to-empty-array behavior. Exercise all 256
+  byte patterns, Kotlin signed-byte boundaries, independent native bytes,
+  repeated calls and the upstream 100,000-byte input under `-Xcheck:jni`.
+- [ ] Reproduce earlier effective `byteArray` parameter/later Blob typedef
+  shadowing with live JVM output and the C++ compiler. Reject it before
+  writes for default, explicit-alias and naming-rule names; retain harmless
+  ordering, existing `jstring` guards and all earlier parameter/local guards.
+- [ ] Reproduce package-local generated `ByteArray` type shadowing with
+  compiled JVM output and `javap`. Guard packages containing Blob method
+  types across separate inputs, normalized underscore package names and
+  effective class aliases/rules before writes. Keep `ByteArray` classes in
+  unaffected packages accepted; preserve original templates.
+- [ ] Extend the combined `static_functional` oracle with documented temporary
+  LIME/C++/Kotlin projections of `StaticByteArrayMethods` removing only
+  `StructWithBlob`, `reverseBlobInStruct` and its two tests. Preserve the four
+  admitted methods and four original test bodies, imports and assertions;
+  hash original/projected sources, use identical projections for both
+  generators and retain deferred struct tests explicitly. Pass 45 combined
+  scalar/String/Blob host JUnit and offline Robolectric tests per generator.
+- [ ] Add a bounded Blob probe for copy/lifetime and byte checks, zero-argument
+  native results, multiple ordered Blobs, mixed overloads, `Void` side
+  effects, aliases and retained scalar properties/constants. Compare every
+  fresh JVM/Rust MAIN/COMMON path, source set and byte, including accompanying
+  C++ and all common runtime files.
+- [ ] Compare default/custom packages/namespaces, explicit names, naming rules
+  and independent Blob type/declaration/parameter/alias mutations. Verify
+  exact changed/unchanged trees, checked JNI exports and Java-free Blob
+  generation from another working directory with an empty `PATH`.
+- [ ] Compile all emitted Kotlin and JNI/C++ for both generators; execute
+  functional/probe consumers through host JNI and offline Robolectric with
+  `-Xcheck:jni`. Link complete native output without undefined symbols for
+  NDK r24 API 24 `arm64-v8a` and `x86_64`; check architectures and Blob/ordered
+  overload exports, and label device-execution limits accurately.
+- [ ] Verify mixed-input no-write failures for every newly unsupported type,
+  declaration, annotation and collision guard. Retain all earlier negatives
+  except admitted non-null method-Blob cases. Pass formatting, offline
+  all-target Clippy, Rust/Python tests, release build, live template identity
+  and retained C++ gates. Complete independent Sol 6.1 xhigh review, resolve
+  material findings, record fresh A3b evidence and update tested capability
+  documentation only after verification.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with broader escaped identifiers, duplicate type disambiguation,
@@ -390,9 +458,10 @@ Keep later-stage items open until their broader acceptance gates pass.
   property documentation beyond A2g/A2h, and broader property and constant
   forms. Duplicate type disambiguation depends on named type-reference
   coverage in A3/A4.
-- [ ] Complete A3 beyond A3a: String properties/constants and broader String
-  APIs, blobs, nullable/boxed values, type aliases, enums, structs/defaults/
-  field constructors, collections, Date/Duration/Locale and their converters.
+- [ ] Complete A3 beyond A3b: String/Blob properties/constants and broader
+  String/Blob APIs, nullable/boxed values, type aliases, enums,
+  structs/defaults/field constructors, collections, Date/Duration/Locale and
+  their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
   wrapper-cache/no-cache ownership, equality and type repository behavior.
 - [ ] A5: Lambdas/listeners/proxies, errors/exceptions, external converters,
