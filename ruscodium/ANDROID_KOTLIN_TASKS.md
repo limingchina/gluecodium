@@ -328,55 +328,55 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A3a non-null String static method conversions
 
-- [ ] Commit the A3a plan and this unchecked task list before implementation
+- [x] Commit the A3a plan and this unchecked task list before implementation
   from verified baseline `6327fa771`. Retain Terra 6.1 xhigh implementation,
   independent Sol 6.1 xhigh review and unchanged production Mustache
-  templates; commit implementation and verification separately and publish the
-  next stacked PR on `ruscodium/android-kotlin` after review.
-- [ ] Admit only non-null built-in String parameters/results on existing
+  templates. Commit implementation and verification separately and update the
+  stacked PR for `ruscodium/android-kotlin` after review.
+- [x] Admit only non-null built-in String parameters/results on existing
   non-throwing static methods, including zero/multiple/mixed arguments and
   String parameters on `Void` methods. Preserve scalar properties/constants
   and every prior API, naming and documentation guard. Keep nullable String,
   String properties/constants, blobs, type aliases, named values, collections,
   instance APIs, external conversion and additional annotations rejected.
-- [ ] Derive Kotlin `String`, JNI `jstring`, `Ljava/lang/String;` signatures
+- [x] Derive Kotlin `String`, JNI `jstring`, `Ljava/lang/String;` signatures
   and established C++ `::std::string` names natively. Derive `isJniPrimitive`
   from actual non-null numeric/Boolean/`Void` facts so String reaches the
   original reference-conversion Mustache branches. Reuse shared descriptor
   validation/grouping/rendering and preserve widened-scalar collision checks.
-- [ ] Preserve incoming non-releasing references, outgoing local-reference
+- [x] Preserve incoming non-releasing references, outgoing local-reference
   release, original converter includes, every MAIN/COMMON file and all
   generated runtime translation units. Use the existing unmodified
   `JniCppConversionUtils` helpers, with no new converter, fixture-supplied
   runtime replacement or omitted common implementation.
-- [ ] Validate newly reached JNI declaration-order collisions using emitted
+- [x] Validate newly reached JNI declaration-order collisions using emitted
   names. Reproduce earlier `jstring` variable/later String typedef shadowing
   with the JVM output and C++ compiler, reject it before writes for default,
   explicit-alias and naming-rule names, and retain harmless `string` parameter
   uses. Investigate any other new collision through generated compilation.
-- [ ] Compare complete fresh JVM/Rust MAIN/COMMON trees, accompanying C++ and
+- [x] Compare complete fresh JVM/Rust MAIN/COMMON trees, accompanying C++ and
   common runtime for the unmodified upstream static String input plus the
   three scalar functional inputs. Run the original 37 scalar tests and the
   four in-scope String test bodies as 41 host JUnit/offline Robolectric tests
   per generator. Document the temporary omission of only `stringRef()` and
   retain its `@Cpp(Ref)`/String-property/struct dependency as deferred.
-- [ ] Add a bounded probe with String/scalar overloads, ordered multiple
+- [x] Add a bounded probe with String/scalar overloads, ordered multiple
   arguments, zero-argument String results, `Void` side effects, aliases,
   scalar properties/constants and Unicode cases. Verify native byte counts
   or bytes for embedded U+0000, BMP and supplementary characters; return
   independently constructed valid JNI modified UTF-8. Exercise empty, ASCII,
   concatenated and repeated calls under `-Xcheck:jni` for both generators.
-- [ ] Compare default/custom packages and C++ namespaces, explicit Kotlin
+- [x] Compare default/custom packages and C++ namespaces, explicit Kotlin
   names with underscore mangling, naming rules and independent type/name/
   parameter/alias mutations. Verify String overload suffixes and actual JNI
   dispatch; check exact changed/unchanged trees and Java-free String
   generation from another working directory with an empty `PATH`.
-- [ ] Compile all emitted Kotlin and JNI/C++ for both generators, execute
+- [x] Compile all emitted Kotlin and JNI/C++ for both generators, execute
   functional/probe consumers through host JNI and offline Robolectric, and
   link all native output for NDK r24 API 24 `arm64-v8a` and `x86_64` with no
   undefined symbols. Check architectures and String/overload exports; label
   host execution, Android links and device evidence accurately.
-- [ ] Verify mixed-input no-write failures for every new unsupported type,
+- [x] Verify mixed-input no-write failures for every new unsupported type,
   declaration, annotation and collision guard; retain prior negatives except
   admitted method-String cases. Pass formatting, offline all-target Clippy,
   Rust/Python tests, release build, live template identity and retained C++
@@ -604,3 +604,23 @@ Keep later-stage items open until their broader acceptance gates pass.
 - Independent Sol 6.1 xhigh review matched 263 files across separate inline
   punctuation and documentation-location matrices. Its 79 mixed-input
   rejection cases preserved both output trees. The review found no issues.
+- A3a release checks on clean `639ce0f88` matched 2,896 files across 48 live
+  JVM comparisons. The seven String probe cases verified type, declaration,
+  parameter and alias changes, custom packages and namespaces, naming rules,
+  and generation with an empty `PATH`. The combined static functional model
+  matched all 79 files and passed 41 host JUnit and offline Robolectric tests
+  per generator. The temporary String test projection preserved four upstream
+  test bodies. `stringRef()` depends on the deferred `CppRefReturnType` model.
+  [A3a release evidence](tools/android-kotlin-oracle/results/a3a-evidence.json)
+- The String probe passed host JNI and offline Robolectric with both
+  generators, including repeated calls, overload order, native return bytes
+  and JNI modified UTF-8 byte lengths of 2 for U+0000, 2 for U+03BB and 6 for
+  U+1F600. The full offline suite passed 49 tests per generator. Rust-generated
+  API 24 libraries linked for `arm64-v8a` and `x86_64` with verified exports.
+- All 160 rejected inputs preserved both output directories. The live JVM
+  compiler probe reproduced the `jstring` typedef shadow, and the independent
+  Sol 6.1 xhigh review matched and compiled another 58 files with no material
+  findings. Formatting, all-target Clippy, 186 Rust tests and 53 Python tests
+  passed. All 318 templates and 41 render fixtures matched. Both C++ paths
+  matched 1,878 smoke and 1,160 functional files and preserved the two expected
+  strict validation failures.

@@ -118,5 +118,6 @@ The checked-in evidence covers the [initial scalar release](results/a1-evidence.
 [Kotlin naming-rule files](results/a2e-evidence.json),
 [quoted LIME source names](results/a2f-evidence.json),
 [structured property documentation](results/a2g-evidence.json),
-[platform-specific documentation](results/a2h-evidence.json), and
-[inline Markdown documentation](results/a2i-evidence.json).
+[platform-specific documentation](results/a2h-evidence.json),
+[inline Markdown documentation](results/a2i-evidence.json), and
+[non-null String methods](results/a3a-evidence.json).

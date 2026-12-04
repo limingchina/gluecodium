@@ -710,8 +710,8 @@ live template identity and retained C++ comparison gates. Obtain independent
 Sol 6.1 xhigh review, resolve material findings and record fresh A3a provenance
 and evidence before updating the tested capability claim. Commit this plan and
 the unchecked A3a task list before Terra 6.1 xhigh implementation; commit
-implementation and verification separately and publish the next stacked PR
-on `ruscodium/android-kotlin` after the requested review.
+implementation and verification separately and update the stacked PR for
+`ruscodium/android-kotlin` after the requested review.
 
 ## Environment observations and limits
 
