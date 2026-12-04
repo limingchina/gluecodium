@@ -594,6 +594,125 @@ qualification. Implement and verify the actual disambiguation with the first
 accepted named type references in A3/A4, retaining current emitted-path and
 same-package collision guards in the meantime.
 
+### A3a: non-null String static method conversions
+
+At the verified A2i baseline `6327fa771`, add non-null built-in `String` to
+parameters and results of the existing non-throwing static methods. Permit
+String-only signatures, zero-argument String results, multiple Strings and
+ordered mixtures of String and the admitted primitive scalars, including
+String parameters on `Void` methods. Preserve all earlier scalar methods,
+properties and constants. String properties and constants remain unsupported;
+make the type guard depend on declaration position so this expansion cannot
+admit them accidentally. Nullable String, blobs, type aliases, named values,
+collections, constructors, instance APIs, external converters and additional
+annotations, including `@Cpp(Ref)`, remain deferred. Existing explicit Kotlin
+name aliases, Kotlin naming rules, bounded quoted source names and the A2g–A2i
+documentation grammar continue to apply to the admitted methods and their
+parameters. This slice begins A3 without claiming completion of A2 or general
+value conversion parity.
+
+Render the original production Kotlin, JNI and C++ Mustache templates without
+edits. Derive String as Kotlin `String`, JNI `jstring`, JVM descriptor
+`Ljava/lang/String;` and the established C++ `::std::string`. Replace the
+scalar-only constant result for `isJniPrimitive` with the actual non-null
+numeric/Boolean/`Void` test used upstream; String must take the reference
+conversion branch. Keep the shared descriptor derivation consistent between
+scope validation, overloaded-member grouping and rendering. Compare and run
+overloads distinguished by String versus a primitive, empty and multi-argument
+suffixes, argument ordering and explicit Kotlin names containing underscores.
+The original mangling rules must produce the String overload suffix
+`Ljava_lang_String_2`. Keep the prior widened-scalar, emitted-name, Kotlin/JVM,
+C++ signature and output-path collision guards, including collisions that mix
+String and scalar parameters. Type aliases remain rejected even though
+name-only Kotlin aliases are supported.
+
+The reached JNI ownership path already exists in
+`jni/Implementation.mustache`: wrap an incoming `jstring` with
+`make_non_releasing_ref`, call `convert_from_jni` with
+`TypeId<::std::string>{}`, then return the converted local reference using
+`convert_to_jni(...).release()`. Do not replace these calls with an identity
+cast or a new hand-written converter. String conversion is supplied by the
+unconditionally emitted COMMON `JniCppConversionUtils.h/.cpp`; the normal
+`ArrayConversionUtils.h` include exposes its declarations. Preserve the full
+existing MAIN/COMMON inventories and all runtime translation units rather than
+adding a fixture-specific helper or omitting runtime sources that the new API
+does not call. Ordinary String adds neither a separate conversion file nor a
+named-type import/disambiguation requirement.
+
+Validate generated JNI parameter declarations in order. An earlier parameter
+whose effective Kotlin name is `string` emits a variable named `jstring` and
+can hide the JNI typedef needed by a later String parameter. Reject that
+compile-breaking case before writing, including when an explicit Kotlin name
+or naming rule creates it. Confirm the failure on unchanged JVM output with
+the C++ compiler. Keep ordinary uses of `string` accepted where no later
+String declaration is hidden, and retain every existing parameter/local name
+guard. Check any other newly reached collision against real generated sources
+before extending a reserved-name rule.
+
+Preserve the upstream encoding behavior. `JniCppConversionUtils.cpp` obtains
+incoming bytes with `GetStringUTFChars`, releases them with
+`ReleaseStringUTFChars`, and creates the result with
+`NewStringUTF(nvalue.c_str())`. These are JNI modified UTF-8 operations, not a
+new ordinary UTF-8 contract. Exercise empty and ASCII strings, non-ASCII BMP
+characters, embedded JVM U+0000 and supplementary characters, plus
+concatenation and repeated calls under `-Xcheck:jni`. Inspect native byte
+counts or byte values independently of a simple echo: U+0000 occupies two
+bytes, U+03BB occupies two, and a supplementary character occupies six through
+its UTF-16 surrogate pair. Return independently constructed valid modified
+UTF-8 from C++ and compare the resulting JVM UTF-16 content for both generators.
+Record any observed platform limits without changing the production runtime.
+Do not claim conversion of arbitrary native bytes, standard four-byte UTF-8
+supplementary sequences, malformed encodings or nullable values from these
+checks. The C-string terminator used by `NewStringUTF` also remains upstream
+behavior rather than an invented binary-string guarantee.
+
+Extend the live JVM oracle with the unchanged upstream
+`StaticStringMethods.lime` and its handwritten C++ alongside the three retained
+scalar functional inputs. Compare every MAIN/COMMON path, actual source set
+and exact byte, including accompanying C++ and all common runtime files. The
+upstream `StaticStringMethodsTest.kt` has four in-scope tests and a fifth
+`stringRef()` test that depends on the deferred `CppRefReturnType` model,
+`@Cpp(Ref)`, a String property and a struct. Run a documented temporary
+projection that removes only that fifth test, preserving the four admitted
+test bodies, imports and assertions. Use the existing temporary host setup
+adaptation and offline Robolectric application setup. Keep upstream sources
+unchanged; do not supply a stub for the deferred API or call the projection the
+complete original String suite. Together with the original 37 scalar tests,
+this combined model must pass 41 host JUnit and offline Robolectric tests for
+each generator. Retain the deferred test explicitly for later parity work.
+
+Add a separate bounded String probe and shared Kotlin/C++ consumer for the
+encoding checks, String/scalar overload dispatch, String `Void` side effects,
+argument order, explicit Kotlin aliases and existing scalar properties and
+constants in the same model. Compare default and custom package/namespace
+options, a naming-rule case, and independent source mutations of a String
+type, declaration/parameter name and alias. Check exact changed and unchanged
+trees against fresh JVM generation; verifier expectations must never feed the
+native generation path. Exercise a String generation case from a different
+working directory with an empty `PATH` so the new conversion path retains the
+Java-free compiler contract.
+
+Compile every emitted Kotlin source and every generated JNI/C++ implementation
+for both generators. Run the combined functional tests and the probe through
+host JNI and offline Robolectric with `-Xcheck:jni`. Link complete native
+output with undefined symbols forbidden using NDK r24 at API 24 for
+`arm64-v8a` and `x86_64`; verify architecture and the String/overload JNI
+exports. Keep host execution, Android native links and actual Android device
+execution labeled separately. The current environment still provides no new
+device-execution evidence.
+
+Add mixed-input no-write failures for nullable String parameters and returns,
+String properties/constants, blobs/collections/type aliases, unsupported
+String annotations and newly reached signature/name collisions. Retain every
+earlier negative except the exact non-null method-String cases admitted here.
+Pass formatting, offline all-target Clippy, Rust/Python tests, release build,
+live template identity and retained C++ comparison gates. Obtain independent
+Sol 6.1 xhigh review, resolve material findings and record fresh A3a provenance
+and evidence before updating the tested capability claim. Commit this plan and
+the unchecked A3a task list before Terra 6.1 xhigh implementation; commit
+implementation and verification separately and publish the next stacked PR
+on `ruscodium/android-kotlin` after the requested review.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at

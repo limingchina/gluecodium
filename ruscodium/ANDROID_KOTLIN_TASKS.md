@@ -326,6 +326,63 @@ Keep later-stage items open until their broader acceptance gates pass.
   fresh A2i evidence and update the tested capability statement before claiming
   completion.
 
+## A3a non-null String static method conversions
+
+- [ ] Commit the A3a plan and this unchecked task list before implementation
+  from verified baseline `6327fa771`. Retain Terra 6.1 xhigh implementation,
+  independent Sol 6.1 xhigh review and unchanged production Mustache
+  templates; commit implementation and verification separately and publish the
+  next stacked PR on `ruscodium/android-kotlin` after review.
+- [ ] Admit only non-null built-in String parameters/results on existing
+  non-throwing static methods, including zero/multiple/mixed arguments and
+  String parameters on `Void` methods. Preserve scalar properties/constants
+  and every prior API, naming and documentation guard. Keep nullable String,
+  String properties/constants, blobs, type aliases, named values, collections,
+  instance APIs, external conversion and additional annotations rejected.
+- [ ] Derive Kotlin `String`, JNI `jstring`, `Ljava/lang/String;` signatures
+  and established C++ `::std::string` names natively. Derive `isJniPrimitive`
+  from actual non-null numeric/Boolean/`Void` facts so String reaches the
+  original reference-conversion Mustache branches. Reuse shared descriptor
+  validation/grouping/rendering and preserve widened-scalar collision checks.
+- [ ] Preserve incoming non-releasing references, outgoing local-reference
+  release, original converter includes, every MAIN/COMMON file and all
+  generated runtime translation units. Use the existing unmodified
+  `JniCppConversionUtils` helpers, with no new converter, fixture-supplied
+  runtime replacement or omitted common implementation.
+- [ ] Validate newly reached JNI declaration-order collisions using emitted
+  names. Reproduce earlier `jstring` variable/later String typedef shadowing
+  with the JVM output and C++ compiler, reject it before writes for default,
+  explicit-alias and naming-rule names, and retain harmless `string` parameter
+  uses. Investigate any other new collision through generated compilation.
+- [ ] Compare complete fresh JVM/Rust MAIN/COMMON trees, accompanying C++ and
+  common runtime for the unmodified upstream static String input plus the
+  three scalar functional inputs. Run the original 37 scalar tests and the
+  four in-scope String test bodies as 41 host JUnit/offline Robolectric tests
+  per generator. Document the temporary omission of only `stringRef()` and
+  retain its `@Cpp(Ref)`/String-property/struct dependency as deferred.
+- [ ] Add a bounded probe with String/scalar overloads, ordered multiple
+  arguments, zero-argument String results, `Void` side effects, aliases,
+  scalar properties/constants and Unicode cases. Verify native byte counts
+  or bytes for embedded U+0000, BMP and supplementary characters; return
+  independently constructed valid JNI modified UTF-8. Exercise empty, ASCII,
+  concatenated and repeated calls under `-Xcheck:jni` for both generators.
+- [ ] Compare default/custom packages and C++ namespaces, explicit Kotlin
+  names with underscore mangling, naming rules and independent type/name/
+  parameter/alias mutations. Verify String overload suffixes and actual JNI
+  dispatch; check exact changed/unchanged trees and Java-free String
+  generation from another working directory with an empty `PATH`.
+- [ ] Compile all emitted Kotlin and JNI/C++ for both generators, execute
+  functional/probe consumers through host JNI and offline Robolectric, and
+  link all native output for NDK r24 API 24 `arm64-v8a` and `x86_64` with no
+  undefined symbols. Check architectures and String/overload exports; label
+  host execution, Android links and device evidence accurately.
+- [ ] Verify mixed-input no-write failures for every new unsupported type,
+  declaration, annotation and collision guard; retain prior negatives except
+  admitted method-String cases. Pass formatting, offline all-target Clippy,
+  Rust/Python tests, release build, live template identity and retained C++
+  gates. Complete independent Sol 6.1 xhigh review, resolve findings, record
+  fresh A3a evidence and update the tested capability statement.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with broader escaped identifiers, duplicate type disambiguation,
@@ -333,7 +390,8 @@ Keep later-stage items open until their broader acceptance gates pass.
   property documentation beyond A2g/A2h, and broader property and constant
   forms. Duplicate type disambiguation depends on named type-reference
   coverage in A3/A4.
-- [ ] A3: String/blob, nullable/boxed values, aliases, enums, structs/defaults/
+- [ ] Complete A3 beyond A3a: String properties/constants and broader String
+  APIs, blobs, nullable/boxed values, type aliases, enums, structs/defaults/
   field constructors, collections, Date/Duration/Locale and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
   wrapper-cache/no-cache ownership, equality and type repository behavior.
