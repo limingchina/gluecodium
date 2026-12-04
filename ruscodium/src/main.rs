@@ -30,6 +30,9 @@ fn native_default_export() -> String {
     "_GLUECODIUM_CPP".into()
 }
 fn run() -> Result<(), String> {
+    if env::args().nth(1).as_deref() == Some("compile-android-kotlin") {
+        return compile_android_kotlin_cli();
+    }
     if env::args().nth(1).as_deref() == Some("compile-cpp") {
         return compile_cpp_cli();
     }
@@ -50,7 +53,7 @@ fn run() -> Result<(), String> {
         let a = &args[i];
         match a.as_str() {
             "-h" | "-help" | "--help" => {
-                println!("ruscodium 0.1.0\nUsage: ruscodium -input PATH [-input PATH] [-auxinput PATH] [-validate | --syntax-only | -generators json|cpp -output DIR]\n       ruscodium render --templates DIR --request FILE [--output FILE]\n       ruscodium generate-cpp --job FILE --templates DIR --output DIR\n       ruscodium compile-cpp --input PATH [--auxinput PATH] --templates DIR --output DIR [--options FILE]\nOptions: --help --version --input --auxinput --output --validate --syntax-only --model --generators\nRun 'ruscodium render --help' for the experimental template renderer.");
+                println!("ruscodium 0.1.0\nUsage: ruscodium -input PATH [-input PATH] [-auxinput PATH] [-validate | --syntax-only | -generators json|cpp -output DIR]\n       ruscodium render --templates DIR --request FILE [--output FILE]\n       ruscodium generate-cpp --job FILE --templates DIR --output DIR\n       ruscodium compile-cpp --input PATH [--auxinput PATH] --templates DIR --output DIR [--options FILE]\n       ruscodium compile-android-kotlin --input PATH --templates DIR --output DIR [--common-output DIR] [--options FILE] [--kotlin-name-rules PATH]\nOptions: --help --version --input --auxinput --output --validate --syntax-only --model --generators\nRun 'ruscodium render --help' for the experimental template renderer.");
                 return Ok(());
             }
             "--version" | "-version" => {
@@ -119,6 +122,113 @@ fn run() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+fn compile_android_kotlin_cli() -> Result<(), String> {
+    let mut inputs = Vec::new();
+    let (mut templates, mut output, mut common_output, mut options, mut kotlin_name_rules) =
+        (None, None, None, None, None);
+    let mut args = env::args().skip(2);
+    while let Some(arg) = args.next() {
+        if arg == "--help" || arg == "-h" {
+            println!("Usage: ruscodium compile-android-kotlin --input PATH [--input PATH] --templates DIR --output DIR [--common-output DIR] [--options FILE] [--kotlin-name-rules PATH]");
+            return Ok(());
+        }
+        if !matches!(
+            arg.as_str(),
+            "--input"
+                | "--templates"
+                | "--output"
+                | "--common-output"
+                | "--options"
+                | "--kotlin-name-rules"
+        ) {
+            return Err(format!("unknown compile-android-kotlin option: {arg}"));
+        }
+        let value = PathBuf::from(
+            args.next()
+                .filter(|v| !v.starts_with('-'))
+                .ok_or_else(|| format!("missing argument for {arg}"))?,
+        );
+        if arg == "--input" {
+            inputs.push(value);
+            continue;
+        }
+        let slot = match arg.as_str() {
+            "--templates" => &mut templates,
+            "--output" => &mut output,
+            "--common-output" => &mut common_output,
+            "--kotlin-name-rules" => &mut kotlin_name_rules,
+            _ => &mut options,
+        };
+        if slot.replace(value).is_some() {
+            return Err(format!("duplicate option: {arg}"));
+        }
+    }
+    if inputs.is_empty() {
+        return Err("compile-android-kotlin requires --input".into());
+    }
+    let templates = templates.ok_or("compile-android-kotlin requires --templates")?;
+    let output = output.ok_or("compile-android-kotlin requires --output")?;
+    let common_output = common_output.unwrap_or_else(|| output.clone());
+    let mut options: ruscodium::android_kotlin::Options = if let Some(path) = options {
+        let bytes = fs::read(path).map_err(|e| format!("options: {e}"))?;
+        if bytes.len() > 1024 * 1024 {
+            return Err("options exceed size limit".into());
+        }
+        serde_json::from_slice(&bytes).map_err(|e| format!("options JSON: {e}"))?
+    } else {
+        ruscodium::android_kotlin::Options::default()
+    };
+    if let Some(path) = kotlin_name_rules {
+        let bytes = fs::read(path).map_err(|e| format!("Kotlin name rules: {e}"))?;
+        if bytes.len() > 1024 * 1024 {
+            return Err("Kotlin name rules exceed size limit".into());
+        }
+        options.name_rules = ruscodium::android_kotlin::parse_name_rules(&bytes)?;
+    }
+    let model = ruscodium::load(&inputs, &[])?;
+    let files = ruscodium::android_kotlin::generate(&model, templates, &options)?;
+    let (main, common): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|f| f.source_set == ruscodium::cpp_generation::SourceSet::MAIN);
+    ruscodium::cpp_generation::preflight_files(&output, &main)?;
+    ruscodium::cpp_generation::preflight_files(&common_output, &common)?;
+    // Compare absolute lexical paths as well as each inventory individually. The
+    // preflight rejects symlinks and parent traversal, so these paths cannot alias.
+    let cwd = env::current_dir().map_err(|e| format!("working directory: {e}"))?;
+    let absolute = |root: &std::path::Path, path: &std::path::Path| -> PathBuf {
+        let full = if root.is_absolute() {
+            root.join(path)
+        } else {
+            cwd.join(root).join(path)
+        };
+        full.components()
+            .filter(|c| !matches!(c, std::path::Component::CurDir))
+            .collect()
+    };
+    let mut destinations = std::collections::BTreeSet::new();
+    for (root, files) in [(&output, &main), (&common_output, &common)] {
+        for file in files {
+            if !destinations.insert(absolute(root, &file.path)) {
+                return Err(format!("duplicate output path {}", file.path.display()));
+            }
+        }
+    }
+    for path in &destinations {
+        if path
+            .ancestors()
+            .skip(1)
+            .any(|ancestor| destinations.contains(ancestor))
+        {
+            return Err(format!(
+                "output path conflicts with directory {}",
+                path.display()
+            ));
+        }
+    }
+    ruscodium::cpp_generation::write_files(output, &main)?;
+    ruscodium::cpp_generation::write_files(common_output, &common)
 }
 
 fn compile_cpp_cli() -> Result<(), String> {

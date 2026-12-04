@@ -1,0 +1,480 @@
+use ruscodium::android_kotlin::{generate, parse_name_rules, validate, Options};
+use ruscodium::{parse, Model};
+use std::path::PathBuf;
+
+fn model(source: &str) -> Model {
+    Model {
+        schema_version: 1,
+        files: vec![
+            parse("rules.lime", &format!("package sample\n{source}\n"), false)
+                .unwrap_or_else(|e| panic!("{source}: {e}")),
+        ],
+    }
+}
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+fn options(rules: &[(&str, &str)]) -> Options {
+    Options {
+        name_rules: rules
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        ..Options::default()
+    }
+}
+#[test]
+fn properties_are_latin1_with_java_lines_comments_and_escapes() {
+    let rules = parse_name_rules(b"# comment ends in slash\\\rmethod=lowerCamelCase\r\ntype\\u002esuffix: a\\\r  b\rmethod=lower_snake_case\rfield.prefix=\xe9\runknown=ignored\r").unwrap();
+    assert_eq!(rules["method"], "lower_snake_case");
+    assert_eq!(rules["type.suffix"], "ab");
+    assert_eq!(rules["field.prefix"], "é");
+    assert_eq!(rules["unknown"], "ignored");
+    assert!(parse_name_rules(b"type=wrong").is_err());
+    assert!(parse_name_rules(b"type=\\u00XX").is_err());
+    let continued_to_eof = parse_name_rules(b"=previous\n\\\n").unwrap();
+    assert_eq!(continued_to_eof[""], "");
+    for input in [b"=previous\r\n\\\r\n".as_slice(), b"=previous\n\\\n\n"] {
+        assert_eq!(parse_name_rules(input).unwrap()[""], "previous");
+    }
+    let fixture =
+        std::fs::read(root().join("functional-tests/namerules/input/namerules/kotlin.properties"))
+            .unwrap();
+    assert!(parse_name_rules(&fixture).is_ok());
+}
+#[test]
+fn rules_control_emitted_names_without_changing_cpp_and_overrides_win() {
+    let m = model(
+        r#"class ExampleService {
+      static fun do_work(someValue: Int): Int
+      @Kotlin("customMethod") static fun another_work(@Kotlin("customArg") value: Int): Int
+      static property ready: Boolean
+      const sample_value: Int = 1
+    }"#,
+    );
+    let o = options(&[
+        ("type", "UPPER_SNAKE_CASE"),
+        ("type.suffix", "kt"),
+        ("method", "lower_snake_case"),
+        ("parameter", "lower_snake_case"),
+        ("getter.prefix.boolean", "has"),
+        ("constant", "lowerCamelCase"),
+    ]);
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &o,
+    )
+    .unwrap();
+    let find = |suffix: &str| {
+        files
+            .iter()
+            .find(|f| f.path.to_string_lossy().ends_with(suffix))
+            .unwrap()
+    };
+    let kotlin = &find("EXAMPLE_SERVICE_KT.kt").contents;
+    assert!(kotlin.contains("fun do_work(some_value: Int)"), "{kotlin}");
+    assert!(
+        kotlin.contains("fun customMethod(customArg: Int)"),
+        "{kotlin}"
+    );
+    assert!(kotlin.contains("fun hasReady()"), "{kotlin}");
+    assert!(kotlin.contains("val sampleValue"), "{kotlin}");
+    let cpp = &find("sample/ExampleService.h").contents;
+    assert!(cpp.contains("do_work"));
+    assert!(cpp.contains("SAMPLE_VALUE"));
+    let jni = &find("com_example_sample_EXAMPLE_SERVICE_KT.cpp").contents;
+    assert!(jni.contains("do_1work"));
+    assert!(jni.contains("hasReady"));
+}
+#[test]
+fn empty_affixes_and_guarded_names_follow_effective_rules() {
+    let m = model("class Service { static fun do_work(value: Int) }");
+    let o = options(&[("method.prefix", "")]);
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &o,
+    )
+    .unwrap();
+    let kotlin = files
+        .iter()
+        .find(|f| f.path.ends_with("Service.kt"))
+        .unwrap();
+    assert!(kotlin.contents.contains("fun DoWork("));
+    for o in [
+        options(&[("parameter", "lower_snake_case"), ("parameter.prefix", "_")]),
+        options(&[("type.prefix", "..")]),
+        options(&[("method.prefix", "../")]),
+        options(&[("constant", "incorrect")]),
+    ] {
+        assert!(validate(&m, &o).is_err());
+    }
+    let setter = model("class Service { static property ready: Boolean\n}");
+    assert!(validate(
+        &setter,
+        &options(&[("parameter", "lower_snake_case"), ("parameter.prefix", "_")])
+    )
+    .is_err());
+}
+
+#[test]
+fn accessor_overrides_win_and_setter_macros_are_rejected() {
+    let overridden = model(
+        r#"class Service { static property ready: Boolean { @Kotlin("readReady") get }
+}"#,
+    );
+    let invalid_generated_getter = options(&[("getter.prefix.boolean", "../")]);
+    validate(&overridden, &invalid_generated_getter).unwrap();
+    let setter = model("class Service { static property ready: Boolean\n}");
+    assert!(validate(
+        &setter,
+        &options(&[
+            ("parameter", "lower_snake_case"),
+            ("parameter.prefix", "si")
+        ])
+    )
+    .unwrap_err()
+    .contains("setter parameter"));
+    assert!(serde_json::from_str::<Options>(
+        r#"{"schema":"gluecodium.android-kotlin.options","version":1,"name_rules":{}}"#
+    )
+    .is_err());
+}
+
+#[test]
+fn property_blocks_project_to_accessor_comments_with_emitted_parameter_name() {
+    let m = model(
+        r#"class Service {
+// @value Stored count.
+// @description Additional context.
+// @get Reads the count.
+// @set Writes the count.
+static property count: Int {
+@Kotlin("read_count") get
+@Kotlin("write_count") set
+}
+// @value Enabled flag.
+static property enabled: Boolean
+}"#,
+    );
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &options(&[("parameter.prefix", "the")]),
+    )
+    .unwrap();
+    let kotlin = &files
+        .iter()
+        .find(|f| f.path.ends_with("Service.kt"))
+        .unwrap()
+        .contents;
+    assert!(kotlin.contains("Reads the count."), "{kotlin}");
+    assert!(kotlin.contains("Writes the count."), "{kotlin}");
+    assert!(kotlin.contains("@return Stored count."), "{kotlin}");
+    assert!(kotlin.contains("@param theValue Stored count."), "{kotlin}");
+    assert!(kotlin.contains("fun read_count("), "{kotlin}");
+    assert!(kotlin.contains("fun write_count("), "{kotlin}");
+    assert!(!kotlin.contains("Additional context."), "{kotlin}");
+    assert!(kotlin.contains("@return Enabled flag."), "{kotlin}");
+    let cpp = &files
+        .iter()
+        .find(|f| f.path.ends_with("sample/Service.h"))
+        .unwrap()
+        .contents;
+    for text in [
+        "Stored count.",
+        "Additional context.",
+        "Reads the count.",
+        "Writes the count.",
+    ] {
+        assert!(cpp.contains(text), "{cpp}");
+    }
+}
+
+#[test]
+fn bounded_markup_survives_kotlin_and_cpp_documentation() {
+    let m = model(
+        r#"// Class *emphasis*, _underscore_, **strong**, __strong__, and ` two *_  `.
+class Service {
+// Compute **value**.
+// @param[value] A `null` value.
+// @return An _answer_.
+static fun compute(value: Int): Int
+// @value A **count**.
+// @description More *detail*.
+// @get Read `count`.
+// @set Write `count`.
+static property count: Int
+// A `DEFAULT` constant.
+const default: Int = 1
+}"#,
+    );
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let kotlin = &files
+        .iter()
+        .find(|f| f.path.ends_with("Service.kt"))
+        .unwrap()
+        .contents;
+    let cpp = &files
+        .iter()
+        .find(|f| f.path.ends_with("sample/Service.h"))
+        .unwrap()
+        .contents;
+    for text in [
+        "*emphasis*",
+        "_underscore_",
+        "**strong**",
+        "__strong__",
+        "` two *_  `",
+        "**value**",
+        "`null`",
+        "_answer_",
+        "**count**",
+        "`count`",
+        "`DEFAULT`",
+    ] {
+        assert!(
+            kotlin.contains(text),
+            "missing {text:?} in Kotlin: {kotlin}"
+        );
+        assert!(cpp.contains(text), "missing {text:?} in C++: {cpp}");
+    }
+    assert!(!kotlin.contains("More *detail*."));
+    assert!(cpp.contains("More *detail*."));
+}
+
+#[test]
+fn string_methods_render_reference_conversion_and_ordered_overload_descriptors() {
+    let m = model(
+        r#"class Service {
+        @Kotlin("relay_value") static fun relay(value: String): String
+        @Kotlin("relay_value") static fun relay(value: Int): Int
+        @Kotlin("relay_value") static fun relay(): String
+        @Kotlin("relay_value") static fun relay(left: Int, right: String): String
+        static fun consume(value: String)
+        static property count: Int
+        const limit: Int = 1
+    }"#,
+    );
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let kotlin = &files
+        .iter()
+        .find(|f| f.path.ends_with("Service.kt"))
+        .unwrap()
+        .contents;
+    assert!(
+        kotlin.contains("fun relay_value(value: String) : String"),
+        "{kotlin}"
+    );
+    let jni = &files
+        .iter()
+        .find(|f| f.path.ends_with("com_example_sample_Service.cpp"))
+        .unwrap()
+        .contents;
+    for expected in [
+        "relay_1value__Ljava_lang_String_2(",
+        "relay_1value__I(",
+        "relay_1value__(",
+        "relay_1value__ILjava_lang_String_2(",
+        "jstring jvalue",
+        "::std::string value = ::jni::convert_from_jni(_jenv,",
+        "::jni::make_non_releasing_ref(jvalue)",
+        "::jni::TypeId<::std::string>{}",
+        "return ::jni::convert_to_jni(_jenv, _result).release();",
+        "int32_t value = jvalue;",
+    ] {
+        assert!(jni.contains(expected), "missing {expected:?} in {jni}");
+    }
+}
+
+#[test]
+fn string_scope_and_ordered_jni_typedef_shadow_are_checked_with_effective_names() {
+    for source in [
+        "class Service { static fun f(value: String?) }",
+        "class Service { static fun f(): String? }",
+        "class Service { static property text: String\n }",
+        "class Service { const text: String = \"abc\"\n }",
+        "class Service { static fun f(string: Int, value: String) }",
+        r#"class Service { static fun f(@Kotlin("string") value: Int, text: String) }"#,
+        r#"class Service { @Kotlin("same") static fun a(value: String)
+ @Kotlin("same") static fun b(text: String) }"#,
+    ] {
+        assert!(
+            validate(&model(source), &Options::default()).is_err(),
+            "accepted {source}"
+        );
+    }
+    for source in [
+        "class Service { static fun f(string: String) }",
+        "class Service { static fun f(value: String, string: Int): String }",
+        "class Service { static fun f(string: Int): String }",
+    ] {
+        validate(&model(source), &Options::default()).unwrap();
+    }
+    let o = options(&[
+        ("parameter.prefix", "string"),
+        ("parameter", "lowerCamelCase"),
+    ]);
+    let renamed =
+        model(r#"class Service { static fun f(@Kotlin("string") value: Int, text: String) }"#);
+    assert!(validate(&renamed, &o)
+        .unwrap_err()
+        .contains("jstring typedef"));
+    let m = model("class Service { static fun f(value: Int, text: String) }");
+    validate(&m, &o).unwrap();
+    let generated = model("class Service { static fun f(STRING: Int, text: String) }");
+    validate(&generated, &options(&[("parameter", "UpperCamelCase")])).unwrap();
+    assert!(
+        validate(&generated, &options(&[("parameter", "lower_snake_case")]))
+            .unwrap_err()
+            .contains("jstring typedef")
+    );
+}
+
+#[test]
+fn blob_methods_render_reference_conversion_and_ordered_descriptors() {
+    let m = model(
+        r#"class Service {
+        @Kotlin("relay_value") static fun relay(value: Blob): Blob
+        @Kotlin("relay_value") static fun relay(value: String): String
+        @Kotlin("relay_value") static fun relay(): Blob
+        @Kotlin("relay_value") static fun relay(value: Blob, count: Int): Blob
+        @Kotlin("relay_value") static fun relay(count: Int, value: Blob): Blob
+        static fun consume(left: Blob, right: Blob): Void
+    }"#,
+    );
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let find = |suffix: &str| {
+        &files
+            .iter()
+            .find(|f| f.path.to_string_lossy().ends_with(suffix))
+            .unwrap()
+            .contents
+    };
+    let kotlin = find("Service.kt");
+    assert!(
+        kotlin.contains("fun relay_value(value: ByteArray) : ByteArray"),
+        "{kotlin}"
+    );
+    let jni = find("com_example_sample_Service.cpp");
+    for expected in [
+        "#include \"ArrayConversionUtils.h\"",
+        "relay_1value___3B(",
+        "relay_1value__Ljava_lang_String_2(",
+        "relay_1value__(",
+        "relay_1value___3BI(",
+        "relay_1value__I_3B(",
+        "jbyteArray jleft, jbyteArray jright",
+        "::std::shared_ptr< ::std::vector< uint8_t > > value = ::jni::convert_from_jni(_jenv,",
+        "::jni::make_non_releasing_ref(jvalue)",
+        "::jni::TypeId<::std::shared_ptr< ::std::vector< uint8_t > >>{}",
+        "return ::jni::convert_to_jni(_jenv, _result).release();",
+    ] {
+        assert!(jni.contains(expected), "missing {expected:?} in {jni}");
+    }
+}
+
+#[test]
+fn blob_scope_and_ordered_typedef_shadow_are_checked() {
+    for source in [
+        "class Service { static fun f(value: Blob?) }",
+        "class Service { static fun f(): Blob? }",
+        "class Service { static property value: Blob\n }",
+        "class Service { const value: Blob = {}\n }",
+        "class Service { static fun f(byte_array: Int, value: Blob) }",
+        r#"class Service { static fun f(@Kotlin("byteArray") first: Int, value: Blob) }"#,
+        "class Service { static fun f(byte: Int, value: Byte): Blob }",
+        r#"class Service { static fun f(@Kotlin("boolean") first: Int, flag: Boolean): Blob }"#,
+        r#"class Service { @Kotlin("same") static fun a(value: Blob) @Kotlin("same") static fun b(value: Blob) }"#,
+        r#"class Service { @Kotlin("same") static fun a(value: UByte) @Kotlin("same") static fun b(value: Short) }"#,
+    ] {
+        assert!(
+            validate(&model(source), &Options::default()).is_err(),
+            "accepted {source}"
+        );
+    }
+    for source in [
+        "class Service { static fun f(byte_array: Blob) }",
+        "class Service { static fun f(value: Blob, byte_array: Int): Blob }",
+        "class Service { static fun f(byte_array: Int): Blob }",
+        "class Service { static fun f(byte_array: Int, value: String) }",
+        "class Service { static fun f(value: Byte, byte: Int): Blob }",
+        "class Service { static fun f(byte: Int, value: Blob): Blob }",
+    ] {
+        validate(&model(source), &Options::default()).unwrap();
+    }
+    let m = model("class Service { static fun f(byte_array: Int, value: Blob) }");
+    validate(&m, &options(&[("parameter", "lower_snake_case")])).unwrap();
+    assert!(validate(&m, &Options::default())
+        .unwrap_err()
+        .contains("jbyteArray typedef"));
+    let m = model("class Service { static fun f(array: Int, value: Blob) }");
+    assert!(validate(&m, &options(&[("parameter.prefix", "byte")]))
+        .unwrap_err()
+        .contains("jbyteArray typedef"));
+}
+
+#[test]
+fn blob_class_shadow_checks_all_normalized_packages_and_effective_names() {
+    let multi = |class: &str, blob_package: &str| Model {
+        schema_version: 1,
+        files: vec![
+            parse(
+                "class.lime",
+                &format!("package sample.foo_bar\n{class}"),
+                false,
+            )
+            .unwrap(),
+            parse(
+                "blob.lime",
+                &format!("package {blob_package}\nclass Service {{ static fun f(): Blob }}"),
+                false,
+            )
+            .unwrap(),
+        ],
+    };
+    let same = multi("class ByteArray {}", "sample.foobar");
+    assert!(validate(&same, &Options::default())
+        .unwrap_err()
+        .contains("ByteArray"));
+    let alias = multi(
+        r#"@Kotlin("ByteArray") class Something {}"#,
+        "sample.foobar",
+    );
+    assert!(validate(&alias, &Options::default())
+        .unwrap_err()
+        .contains("ByteArray"));
+    let renamed = multi("class BYTE {}", "sample.foobar");
+    assert!(validate(&renamed, &options(&[("type.suffix", "Array")]))
+        .unwrap_err()
+        .contains("ByteArray"));
+    validate(
+        &multi("class ByteArray {}", "sample.other"),
+        &Options::default(),
+    )
+    .unwrap();
+    validate(
+        &model("class ByteArray {}\nclass Service { static fun f(): String }"),
+        &Options::default(),
+    )
+    .unwrap();
+}

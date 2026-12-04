@@ -1855,12 +1855,17 @@ file sets and exact bytes, and expand coverage through all C++ smoke fixtures.
 Keep this compatibility backend visibly distinct from the preview's standalone
 C++17 declaration contract until the C++ runtime and output goldens agree.
 
-### P2: bindings and platform backends — deferred
+### P2: bindings and platform backends
+
+The [Android/Kotlin plan](ANDROID_KOTLIN_PLAN.md) starts with static scalar
+functions, the complete emitted JNI runtime and a Kotlin/JVM consumer of the
+generated C++ API. See the [Android/Kotlin tasks](ANDROID_KOTLIN_TASKS.md) for
+the first milestone and the remaining compatibility gates.
 
 Port shared conversion, ownership and runtime helpers, then follow dependency
 order: FFI before Dart, CBridge before Swift, and JNI before Java/Kotlin. For
-each pair, first generate from canonical JSON and compare all file bytes against
-the corresponding smoke goldens; then run existing platform functional tests.
+each pair, generate from canonical model data and compare all file bytes against
+the corresponding smoke goldens. Then run existing platform functional tests.
 Include configurable naming, filtering/tags, shared/internal source sets and
 runtime lifetime behavior. Source-file similarity alone does not establish
 bridge ABI or ownership compatibility.
