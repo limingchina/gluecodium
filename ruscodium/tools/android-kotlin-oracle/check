@@ -18,7 +18,7 @@ RUST = REPO / 'ruscodium'
 TEMPLATES = REPO / 'gluecodium/src/main/resources/templates'
 JVM_LIB = REPO / 'gluecodium/build/install/gluecodium/lib'
 FUNCTIONAL = REPO / 'functional-tests/functional'
-STATIC_CLASSES = ('StaticIntMethods', 'StaticBooleanMethods', 'StaticFloatDoubleMethods')
+STATIC_CLASSES = ('StaticIntMethods', 'StaticBooleanMethods', 'StaticFloatDoubleMethods', 'StaticStringMethods')
 ARCHITECTURES = {
     'aarch64-linux-android24': 'AArch64',
     'x86_64-linux-android24': 'Advanced Micro Devices X86-64',
@@ -502,6 +502,94 @@ class Documented {
               flush=True)
         return {'outputs': files, 'variants': variants, **runtime}
 
+    def string_methods(self):
+        folder = self.work / 'string-methods'
+        folder.mkdir()
+        source = HERE / 'StringProbe.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        kotlin = 'android-kotlin/com/example/sample/strings/StringProbe.kt'
+        header = 'cpp/include/sample/strings/StringProbe.h'
+        jni = 'android-kotlin/jni/com_example_sample_strings_StringProbe.cpp'
+        prefix = 'Java_com_example_sample_strings_StringProbe_'
+        exports = {prefix + name for name in ('relay_1value__', 'relay_1value__I',
+                                              'relay_1value__Ljava_lang_String_2', 'relay_1value__Ljava_lang_String_2I',
+                                              'relay_1value__ILjava_lang_String_2', 'modifiedUtf8Size', 'fromModifiedUtf8',
+                                              'consume', 'received', 'joined', 'getCalls', 'setCalls')}
+        code = (native[0] / kotlin).read_text(encoding='utf-8')
+        if '@param source_text Text to pass through JNI.' not in code or 'fun relay_value(source_text: String)' not in code:
+            raise ValueError('String parameter naming and documentation disagree')
+        native_jni = (native[0] / jni).read_text(encoding='utf-8')
+        for expected in (*sorted(exports), '#include "ArrayConversionUtils.h"', 'make_non_releasing_ref(jsource_text)',
+                         'TypeId<::std::string>{}', 'convert_to_jni(_jenv, _result).release()'):
+            if expected not in native_jni:
+                raise ValueError(f'String JNI implementation did not include {expected!r}')
+
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('String flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+
+        variants = {}
+        for name, text, options in (
+            ('type', original.replace('modified_utf8_size(input: String)', 'modified_utf8_size(input: Long)'), DEFAULT_OPTIONS),
+            ('declaration', original.replace('static fun joined(', 'static fun merge('), DEFAULT_OPTIONS),
+            ('parameter', original.replace('@param[input]', '@param[payload]')
+                                  .replace('input: String): String', 'payload: String): String'), DEFAULT_OPTIONS),
+            ('alias', original.replace('"source_text"', '"text_value"').replace('"relay_value"', '"relay_renamed"'), DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS),
+            ('rules', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_text(text, encoding='utf-8')
+            rules = None
+            if name == 'rules':
+                rules = case / 'kotlin.properties'
+                rules.write_text('parameter.prefix=next\nmethod.prefix=call\n', encoding='ascii')
+            outputs, _, output = self.compare_generation(case, [lime], options, rules)
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+            if name in ('alias', 'rules'):
+                for source_set in ('MAIN', 'COMMON'):
+                    compare(f'String {name} C++ {source_set}',
+                            {p: v for p, v in files[source_set].items() if p.startswith('cpp/')},
+                            {p: v for p, v in outputs[source_set].items() if p.startswith('cpp/')})
+                if all(outputs['MAIN'][path] == files['MAIN'][path] for path in (kotlin, jni)):
+                    raise ValueError(f'String {name} did not change Kotlin/JNI output')
+            elif name != 'custom' and outputs['MAIN'][header] == files['MAIN'][header]:
+                raise ValueError(f'String {name} did not change the C++ header')
+            if name == 'rules':
+                configured = (output[0] / kotlin).read_text(encoding='utf-8')
+                for expected in ('fun relay_value(source_text: String)', 'fun callConsume(nextInput: String)',
+                                 'fun callJoined(nextLeft: String, nextRight: String, string: Int)'):
+                    if expected not in configured:
+                        raise ValueError(f'String naming rules did not emit {expected!r}')
+
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'StringProbeConsumer.kt',
+                                       HERE / 'string_probe.cpp', exports)
+        shadow = folder / 'jni-shadow'
+        shadow.mkdir()
+        shadow_source = shadow / 'StringShadow.lime'
+        shadow_source.write_text('''package sample.strings
+class StringShadow {
+    static fun use_name(@Kotlin("string") prefix: Int, text: String): String
+}
+''', encoding='utf-8')
+        main, common = shadow / 'main', shadow / 'common'
+        self.reference([shadow_source], main, common, DEFAULT_OPTIONS)
+        shadow_header = main / 'android-kotlin/jni/com_example_sample_strings_StringShadow.h'
+        shadow_diagnostic = self.run(
+            self.args.cxx, '-std=c++17', '-x', 'c++', '-fsyntax-only',
+            f'-I{self.args.java_home / "include"}', f'-I{self.args.java_home / "include/linux"}',
+            shadow_header, failure='jstring.*not a type|unknown type name.*jstring').strip()
+        print('String methods: all seven output trees match, modified UTF-8 calls pass, and both Android links pass',
+              flush=True)
+        return {'outputs': files, 'variants': variants,
+                'shadowed_jstring': {'inputs': file_hashes([shadow_source], folder),
+                                     'header_sha256': digest(shadow_header.read_bytes()),
+                                     'diagnostic': shadow_diagnostic}, **runtime}
+
     def static_functional(self):
         folder = self.work / 'static-functional'
         folder.mkdir()
@@ -518,11 +606,21 @@ class Documented {
                    'copyright_header': copyright_file.read_text(encoding='utf-8')}
         files, jvm, native = self.compare_generation(folder, sources, options)
         test_classes = [f'{test_package}.{name}Test' for name in STATIC_CLASSES]
+        test_count = 41
+        string_test = tests[-1]
+        retained, marker, deferred = string_test.read_bytes().partition(b'    @org.junit.Test\n    fun stringRef() {')
+        if (not marker or retained.count(b'    @org.junit.Test\n') != 4 or b'@org.junit.Test' in deferred
+                or b'CppRefReturnType.stringRef()' not in deferred or not deferred.strip().endswith(b'}\n}')):
+            raise ValueError(f'unexpected deferred String test in {string_test}')
+        projection = folder / 'robolectric-tests' / string_test.name
+        projection.parent.mkdir()
+        projection.write_bytes(retained + b'}\n')
+        active_tests = [*tests[:-1], projection]
         deps = (self.args.junit_jar or self.args.kotlin_lib / 'junit-4.13.2.jar',
                 self.args.hamcrest_jar or self.args.kotlin_lib / 'hamcrest-core-1.3.jar')
         if not all(dep.is_file() for dep in deps):
             raise ValueError('provide the JUnit and Hamcrest jars via --junit-jar and --hamcrest-jar')
-        # The scalar tests use Robolectric only to initialize the application and load JNI.
+        # These tests use Robolectric only to initialize the application and load JNI.
         # Preserve their method bodies and use the real JUnit runner with direct library loading.
         robolectric_setup = {
             'import com.here.android.RobolectricApplication',
@@ -533,7 +631,7 @@ class Documented {
             '@Config(application = RobolectricApplication::class)',
         }
         host_tests = []
-        for test in tests:
+        for test in active_tests:
             lines = test.read_text(encoding='utf-8').splitlines(keepends=True)
             if {line.strip() for line in lines if line.strip() in robolectric_setup} != robolectric_setup:
                 raise ValueError(f'unexpected Robolectric setup in {test}')
@@ -560,7 +658,9 @@ object BuildConfig {
             robolectric_sources = [application, build_config]
         android_exports = {'Java_com_here_android_test_StaticIntMethods_returnNextNumberInt8',
                            'Java_com_here_android_test_StaticBooleanMethods_returnInvertedBoolean',
-                           'Java_com_here_android_test_StaticFloatDoubleMethods_returnFloat'}
+                           'Java_com_here_android_test_StaticFloatDoubleMethods_returnFloat',
+                           'Java_com_here_android_test_StaticStringMethods_returnInputString',
+                           'Java_com_here_android_test_StaticStringMethods_concatenateStrings'}
         results = {}
         for label, (main, common) in [('jvm', jvm), ('native', native)]:
             output = folder / f'{label}-build'
@@ -573,27 +673,29 @@ object BuildConfig {
                                                  android_exports if label == 'native' else ())
             classpath = os.pathsep.join(map(str, (classes, self.stdlib, *deps)))
             result = self.run(self.java, '-Xcheck:jni', '-cp', classpath, 'StaticTestRunnerKt', library, *test_classes)
-            if not re.search(r'^OK \(37 tests\)$', result, re.MULTILINE):
+            if not re.search(rf'^OK \({test_count} tests\)$', result, re.MULTILINE):
                 raise ValueError(f'unexpected static functional result: {result!r}')
             results[label] = {'host_junit_output': result.strip(), 'android': android}
             if self.robolectric_jars:
                 robolectric_classes = output / 'robolectric-classes'
-                self.compile_kotlin(robolectric_classes, [*kotlin, *tests, *robolectric_sources],
+                self.compile_kotlin(robolectric_classes, [*kotlin, *active_tests, *robolectric_sources],
                                     self.robolectric_jars)
                 libraries = output / 'host-libraries'
                 libraries.mkdir()
                 (libraries / library.name).symlink_to(library)
                 results[label]['robolectric'] = self.run_robolectric(
-                    robolectric_classes, f'-Doracle.host.library.dir={libraries}', test_classes, 37)
-        print(f'static functional: all {sum(map(len, files.values()))} files match, 37 host JUnit tests '
+                    robolectric_classes, f'-Doracle.host.library.dir={libraries}', test_classes, test_count)
+        print(f'static functional: all {sum(map(len, files.values()))} files match, {test_count} host JUnit tests '
               'pass for both generators, and both Android links pass', flush=True)
         if self.robolectric_jars:
-            print('static functional: all 37 original tests pass offline under Robolectric for both generators',
+            print(f'static functional: all {test_count} selected upstream tests pass offline under Robolectric for both generators',
                   flush=True)
         return {'upstream_inputs': file_hashes([*sources, *handwritten, *tests, copyright_file], REPO),
                 'host_test_sources': file_hashes([*host_tests, runner], folder),
-                'host_test_count': 37,
+                'host_test_count': test_count,
                 'robolectric_sources': {str(p): digest(p.read_bytes()) for p in robolectric_sources},
+                'projected_string_test': file_hashes([projection], folder),
+                'deferred_test': f'{test_package}.StaticStringMethodsTest.stringRef',
                 'options_sha256': digest((folder / 'options.json').read_bytes()),
                 'junit_libraries': {p.name: digest(p.read_bytes()) for p in deps},
                 'outputs': files, **results}
@@ -934,7 +1036,17 @@ class ShadowedProperty {
         expected = manifest(main)
         cases = {
             'nullable scalar': ('class Rejected { static fun test(value: Int?): Int }', 'nullable|scalar|type'),
-            'string scalar': ('class Rejected { static fun test(value: String): Int }', 'scalar|type'),
+            'blob scalar': ('class Rejected { static fun test(value: Blob): Int }', 'scalar|type'),
+            'nullable String parameter': ('class Rejected { static fun test(value: String?): Int }', 'scalar|type|nullable'),
+            'nullable String result': ('class Rejected { static fun test(): String? }', 'scalar|type|nullable'),
+            'String property': ('class Rejected {\nstatic property value: String\n}', 'property|scalar|type'),
+            'String collection': ('class Rejected { static fun test(value: List<String>): Int }', 'scalar|type'),
+            'String through type alias': ('typealias Text = String\nclass Rejected { static fun test(value: Text): Int }', 'scalar|type|class|typealias'),
+            'String external C++ type': ('class Rejected { static fun test(value: @Cpp(Type="char*") String): Int }', 'scalar|type|annotation'),
+            'String overloaded only by return type': ('class Rejected { static fun test(value: String): Int static fun test(value: String): String }', 'collision|duplicate|overload'),
+            'String overload with widened scalar collision': ('class Rejected { static fun test(value: String, n: UByte): Int static fun test(value: String, n: Short): String }', 'collision|duplicate|overload'),
+            'string hides later JNI parameter type': ('class Rejected { static fun test(string: Int, text: String): String }', 'jstring|shadow'),
+            'aliased string hides later JNI parameter type': ('class Rejected { static fun test(@Kotlin("string") value: String, text: String): String }', 'jstring|shadow'),
             'instance method': ('class Rejected { fun test(): Int }', 'static|method|function'),
             'instance property': ('class Rejected {\nproperty value: Int\n}', 'static|property'),
             'nullable property': ('class Rejected {\nstatic property value: Int?\n}', 'property|type|nullable'),
@@ -1111,6 +1223,8 @@ class ShadowedProperty {
             ('rule collides with widened explicit overload', 'method=lower_snake_case\n',
              'class Rejected {\n@Kotlin("do_read") static fun test(value: UByte): Int\nstatic fun doRead(value: Short): Int\n}',
              'signature|overload|colli'),
+            ('rule produces jstring typedef shadow', 'parameter.prefix=string\n',
+             'class Rejected { static fun test(_: Int, text: String): String }', 'jstring|shadow'),
         ]
         for name, rules, declaration, error in rule_cases:
             rules_file.write_text(rules, encoding='ascii')
@@ -1204,6 +1318,7 @@ def main(args, work):
                                         'PropertyDocs.lime', 'PropertyDocsConsumer.kt', 'property_docs.cpp',
                                         'PlatformDocs.lime', 'PlatformDocsConsumer.kt', 'platform_docs.cpp',
                                         'InlineDocs.lime', 'InlineDocsConsumer.kt', 'inline_docs.cpp',
+                                        'StringProbe.lime', 'StringProbeConsumer.kt', 'string_probe.cpp',
                                         'robolectric-classpath.init.gradle')], HERE),
         'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
         'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
@@ -1226,6 +1341,7 @@ def main(args, work):
         'property_documentation': oracle.property_documentation(),
         'platform_documentation': oracle.platform_documentation(),
         'inline_documentation': oracle.inline_documentation(),
+        'string_methods': oracle.string_methods(),
         'static_functional': oracle.static_functional(),
         'static_members': oracle.static_members(),
         'explicit_kotlin_names': oracle.explicit_names(),

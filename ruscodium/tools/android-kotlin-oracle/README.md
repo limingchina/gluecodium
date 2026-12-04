@@ -1,4 +1,4 @@
-# Android/Kotlin static scalar oracle
+# Android/Kotlin static binding oracle
 
 The check builds and runs the same Kotlin/JNI/C++ consumer with output from
 both Gluecodium and RusCodium. It compares every generated path and byte in the
@@ -11,12 +11,17 @@ Two further comparisons cover repeated inputs with a renamed overload and a
 class in the same package as `NativeBase`.
 
 The documentation cases compare plain class, method, parameter and return
-descriptions with changes to the prose and line endings. The scalar functional
-case generates the three original upstream integer, Boolean and floating-point
+descriptions with changes to the prose and line endings. The static functional
+case generates the four upstream integer, Boolean, floating-point and String
 LIME files together and links them with their original handwritten C++.
-It runs 37 upstream assertions against each generator through host JNI with
-JUnit. The harness removes the Robolectric imports and runner annotations from
-temporary copies, preserves the test bodies, and loads the library directly.
+It runs 41 upstream tests with each generator. The temporary String test source
+contains the four in-scope bodies. `stringRef()` depends on the deferred
+`CppRefReturnType` model. For host JUnit, the harness removes Robolectric setup
+from temporary copies, preserves the test bodies, and loads the library directly.
+The String probe checks empty and Unicode strings, native modified UTF-8 byte
+counts and return data, overloaded method dispatch, `Void` side effects, and
+the ordered JNI parameter-name guard. It compares seven output trees and runs
+the native generator from a separate directory with an empty `PATH`.
 The static member case compares mutable and read-only properties plus scalar
 constants and exercises the emitted JNI accessors and Kotlin fields. It includes
 separate property-only and constant-only classes, custom options, and input
@@ -69,10 +74,10 @@ Hamcrest from the same directory by default. Supply standalone jars with
 `--junit-jar` and `--hamcrest-jar` when needed.
 
 After running the upstream Robolectric suite once, use its cached dependencies
-to run the original 37 scalar tests and the static-member, property-documentation,
-platform-documentation, inline-documentation, explicit-name, configured naming-rule,
-and quoted-name consumers against both generators under Robolectric.
-The oracle compiles the original scalar tests and application with a temporary
+to run the 41 selected upstream tests and the static-member, property-documentation,
+platform-documentation, inline-documentation, String, explicit-name, configured
+naming-rule, and quoted-name consumers against both generators under Robolectric.
+The oracle compiles the selected tests and application with a temporary
 `BuildConfig` pointing at each host library. From the repository root, set
 `FUNCTIONAL_MAVEN_LOCAL` to the Maven local repository used for the upstream
 run and `ROBOLECTRIC_SDK_JARS` to a directory containing the cached

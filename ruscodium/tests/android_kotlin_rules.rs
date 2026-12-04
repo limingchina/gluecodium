@@ -5,7 +5,10 @@ use std::path::PathBuf;
 fn model(source: &str) -> Model {
     Model {
         schema_version: 1,
-        files: vec![parse("rules.lime", &format!("package sample\n{source}\n"), false).unwrap()],
+        files: vec![
+            parse("rules.lime", &format!("package sample\n{source}\n"), false)
+                .unwrap_or_else(|e| panic!("{source}: {e}")),
+        ],
     }
 }
 fn root() -> PathBuf {
@@ -247,4 +250,97 @@ const default: Int = 1
     }
     assert!(!kotlin.contains("More *detail*."));
     assert!(cpp.contains("More *detail*."));
+}
+
+#[test]
+fn string_methods_render_reference_conversion_and_ordered_overload_descriptors() {
+    let m = model(
+        r#"class Service {
+        @Kotlin("relay_value") static fun relay(value: String): String
+        @Kotlin("relay_value") static fun relay(value: Int): Int
+        @Kotlin("relay_value") static fun relay(): String
+        @Kotlin("relay_value") static fun relay(left: Int, right: String): String
+        static fun consume(value: String)
+        static property count: Int
+        const limit: Int = 1
+    }"#,
+    );
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let kotlin = &files
+        .iter()
+        .find(|f| f.path.ends_with("Service.kt"))
+        .unwrap()
+        .contents;
+    assert!(
+        kotlin.contains("fun relay_value(value: String) : String"),
+        "{kotlin}"
+    );
+    let jni = &files
+        .iter()
+        .find(|f| f.path.ends_with("com_example_sample_Service.cpp"))
+        .unwrap()
+        .contents;
+    for expected in [
+        "relay_1value__Ljava_lang_String_2(",
+        "relay_1value__I(",
+        "relay_1value__(",
+        "relay_1value__ILjava_lang_String_2(",
+        "jstring jvalue",
+        "::std::string value = ::jni::convert_from_jni(_jenv,",
+        "::jni::make_non_releasing_ref(jvalue)",
+        "::jni::TypeId<::std::string>{}",
+        "return ::jni::convert_to_jni(_jenv, _result).release();",
+        "int32_t value = jvalue;",
+    ] {
+        assert!(jni.contains(expected), "missing {expected:?} in {jni}");
+    }
+}
+
+#[test]
+fn string_scope_and_ordered_jni_typedef_shadow_are_checked_with_effective_names() {
+    for source in [
+        "class Service { static fun f(value: String?) }",
+        "class Service { static fun f(): String? }",
+        "class Service { static property text: String\n }",
+        "class Service { const text: String = \"abc\"\n }",
+        "class Service { static fun f(string: Int, value: String) }",
+        r#"class Service { static fun f(@Kotlin("string") value: Int, text: String) }"#,
+        r#"class Service { @Kotlin("same") static fun a(value: String)
+ @Kotlin("same") static fun b(text: String) }"#,
+    ] {
+        assert!(
+            validate(&model(source), &Options::default()).is_err(),
+            "accepted {source}"
+        );
+    }
+    for source in [
+        "class Service { static fun f(string: String) }",
+        "class Service { static fun f(value: String, string: Int): String }",
+        "class Service { static fun f(string: Int): String }",
+    ] {
+        validate(&model(source), &Options::default()).unwrap();
+    }
+    let o = options(&[
+        ("parameter.prefix", "string"),
+        ("parameter", "lowerCamelCase"),
+    ]);
+    let renamed =
+        model(r#"class Service { static fun f(@Kotlin("string") value: Int, text: String) }"#);
+    assert!(validate(&renamed, &o)
+        .unwrap_err()
+        .contains("jstring typedef"));
+    let m = model("class Service { static fun f(value: Int, text: String) }");
+    validate(&m, &o).unwrap();
+    let generated = model("class Service { static fun f(STRING: Int, text: String) }");
+    validate(&generated, &options(&[("parameter", "UpperCamelCase")])).unwrap();
+    assert!(
+        validate(&generated, &options(&[("parameter", "lower_snake_case")]))
+            .unwrap_err()
+            .contains("jstring typedef")
+    );
 }

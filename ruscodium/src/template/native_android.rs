@@ -1,4 +1,4 @@
-//! Native name and predicate semantics reached by the guarded scalar slice.
+//! Native name and predicate semantics reached by the guarded Android/Kotlin slice.
 use super::{
     native_cpp::{self, NativeCppResolver},
     Graph,
@@ -92,6 +92,7 @@ fn basic_descriptor(id: &str) -> Result<&'static str, String> {
         "BOOLEAN" => Ok("Z"),
         "FLOAT" => Ok("F"),
         "DOUBLE" => Ok("D"),
+        "STRING" => Ok("Ljava/lang/String;"),
         _ => Err(format!("unsupported Android/Kotlin basic type {id}")),
     }
 }
@@ -109,6 +110,7 @@ pub(crate) fn lime_descriptor(name: &str) -> Result<&'static str, String> {
         "Boolean" => "BOOLEAN",
         "Float" => "FLOAT",
         "Double" => "DOUBLE",
+        "String" => "STRING",
         _ => return Err(format!("unsupported Android/Kotlin type {name}")),
     };
     basic_descriptor(id)
@@ -221,7 +223,8 @@ impl Resolver {
             "Z" => ("Boolean", "jboolean"),
             "F" => ("Float", "jfloat"),
             "D" => ("Double", "jdouble"),
-            _ => unreachable!("primitive descriptors are exhaustive"),
+            "Ljava/lang/String;" => ("String", "jstring"),
+            _ => unreachable!("supported basic descriptors are exhaustive"),
         };
         Ok(match self.target {
             Target::Kotlin => k,
@@ -405,8 +408,32 @@ impl Resolver {
     }
     pub(crate) fn predicate(&self, g: &Graph, name: &str, v: &Value) -> Result<bool, String> {
         match name {
-            "shouldRetain" | "needsDisposer" | "needsCompanionObject" | "isJniPrimitive" => {
-                Ok(true)
+            "shouldRetain" | "needsDisposer" | "needsCompanionObject" => Ok(true),
+            "isJniPrimitive" => {
+                if class(g, v)? != "LimeBasicTypeRef"
+                    || get(g, v, "isNullable")?.as_bool() != Some(false)
+                {
+                    return Ok(false);
+                }
+                let typ = get(g, v, "type")?;
+                let id = get(g, &typ, "typeId")?;
+                Ok(matches!(
+                    id.get("name").and_then(Value::as_str),
+                    Some(
+                        "VOID"
+                            | "INT8"
+                            | "UINT8"
+                            | "INT16"
+                            | "UINT16"
+                            | "INT32"
+                            | "UINT32"
+                            | "INT64"
+                            | "UINT64"
+                            | "BOOLEAN"
+                            | "FLOAT"
+                            | "DOUBLE"
+                    )
+                ))
             }
             "hasStaticProperties" => Ok(!get(g, v, "properties")?
                 .as_array()

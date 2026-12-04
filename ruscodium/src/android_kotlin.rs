@@ -295,26 +295,27 @@ fn name(s: &str, upper: bool) -> Result<String, String> {
     }
     Ok(result)
 }
-fn ty(t: &TypeRef, allow_void: bool) -> Result<(), String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypePosition {
+    ScalarValue,
+    MethodParameter,
+    MethodReturn,
+}
+
+fn validate_type(t: &TypeRef, position: TypePosition) -> Result<(), String> {
+    let supported = match t.name.as_str() {
+        "Byte" | "UByte" | "Short" | "UShort" | "Int" | "UInt" | "Long" | "ULong" | "Boolean"
+        | "Float" | "Double" => true,
+        "String" => position != TypePosition::ScalarValue,
+        "Void" => position == TypePosition::MethodReturn,
+        _ => false,
+    };
     if !t.builtin
         || t.nullable
         || !t.args.is_empty()
         || !t.annotations.is_empty()
         || !t.docs.is_empty()
-        || !matches!(
-            t.name.as_str(),
-            "Byte"
-                | "UByte"
-                | "Short"
-                | "UShort"
-                | "Int"
-                | "UInt"
-                | "Long"
-                | "ULong"
-                | "Boolean"
-                | "Float"
-                | "Double"
-        ) && !(allow_void && t.name == "Void")
+        || !supported
     {
         return Err(format!("unsupported Android/Kotlin type {}", t.name));
     }
@@ -429,7 +430,7 @@ fn constant_name(s: &str) -> Result<String, String> {
 }
 fn constant_literal(d: &Decl) -> Result<(), String> {
     let t = d.ty.as_ref().ok_or("missing constant type")?;
-    ty(t, false)?;
+    validate_type(t, TypePosition::ScalarValue)?;
     let l = d.literal.as_ref().ok_or("missing constant literal")?;
     if !l.children.is_empty() || l.name.is_some() {
         return Err("unsupported constant literal".into());
@@ -934,7 +935,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             return Err("only static properties are supported".into());
                         }
                         let t = member.ty.as_ref().ok_or("missing property type")?;
-                        ty(t, false)?;
+                        validate_type(t, TypePosition::ScalarValue)?;
                         if !identifier(&member.name) {
                             return Err("unsupported property name".into());
                         }
@@ -1124,12 +1125,13 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         ));
                     }
                     if let Some(t) = &method.ty {
-                        ty(t, true)?;
+                        validate_type(t, TypePosition::MethodReturn)?;
                     }
                     let mut params = BTreeSet::new();
                     let mut cpp_params = BTreeSet::new();
                     let mut signature = String::new();
                     let mut cpp_signature = Vec::new();
+                    let mut jstring_hidden = false;
                     for param in &method.params {
                         let explicit_param_name = plain(param, true)?;
                         documentation(param, DocumentationKind::Plain)?;
@@ -1156,7 +1158,11 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             ));
                         }
                         let param_type = param.ty.as_ref().ok_or("missing parameter type")?;
-                        ty(param_type, false)?;
+                        validate_type(param_type, TypePosition::MethodParameter)?;
+                        if param_type.name == "String" && jstring_hidden {
+                            return Err("earlier JNI parameter shadows the jstring typedef".into());
+                        }
+                        jstring_hidden |= param_name == "string";
                         signature.push_str(crate::template::native_android::lime_descriptor(
                             &param_type.name,
                         )?);
