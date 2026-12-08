@@ -149,5 +149,6 @@ The checked-in evidence covers the [initial scalar release](results/a1-evidence.
 [structured property documentation](results/a2g-evidence.json),
 [platform-specific documentation](results/a2h-evidence.json),
 [inline Markdown documentation](results/a2i-evidence.json),
-[non-null String methods](results/a3a-evidence.json), and
-[non-null Blob methods](results/a3b-evidence.json).
+[non-null String methods](results/a3a-evidence.json),
+[non-null Blob methods](results/a3b-evidence.json), and
+[nullable built-in static methods](results/a3c-evidence.json).

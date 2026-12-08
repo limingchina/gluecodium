@@ -453,64 +453,64 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A3c nullable built-in static method conversions
 
-- [ ] Commit the Sol 6.1 max A3c plan and this unchecked task list before
+- [x] Commit the Sol 6.1 max A3c plan and this unchecked task list before
   Terra 6.1 xhigh implementation. Preserve the original production Mustache
   templates and all prior supported behavior.
-- [ ] Admit nullable parameters/results for all eleven scalar types plus
+- [x] Admit nullable parameters/results for all eleven scalar types plus
   String and Blob on existing static methods, including zero/multiple
   arguments, nullable/non-null mixtures and `Void` side-effect methods.
   Retain declaration-position guards for nullable properties/constants,
   `Void?`, defaults, named/aliased/collection types and other deferred APIs.
-- [ ] Derive nullable Kotlin/JNI names and JVM descriptors from canonical
+- [x] Derive nullable Kotlin/JNI names and JVM descriptors from canonical
   native nullability, reuse the existing C++ optional resolver, and share
   descriptor derivation between validation and rendering. Preserve the
   non-null-only void rule and the complete source-set/runtime inventory.
-- [ ] Include nullability in C++ signature keys and accept actual
+- [x] Include nullability in C++ signature keys and accept actual
   primitive/boxed scalar overloads. Check compiled Kotlin descriptors,
   mangled wrapper descriptors, argument ordering and exported JNI symbols.
   Reject widened nullable scalar, reference-nullability and return-only
   collisions before writes, retaining their live JVM/Kotlin failure evidence.
-- [ ] Preserve the ordered JNI typedef check using actual nullable JNI
+- [x] Preserve the ordered JNI typedef check using actual nullable JNI
   types. Keep `object` rejected by the existing Kotlin keyword guard for
   default names, aliases and rules. Retain nullable String/Blob positive and
   negative order cases, all parameter/local-name guards and package-local
   ByteArray shadow checks across separate inputs and normalized packages.
-- [ ] Use only the original non-primitive JNI branch, BoxingConversionUtils
+- [x] Use only the original non-primitive JNI branch, BoxingConversionUtils
   scalar optional overloads and JniCppConversionUtils String/Blob optional
   overloads. Preserve incoming non-owning references, optional TypeIds,
   outgoing released local references, normal converter includes, common
   runtime files and optional headers without adding runtime replacements.
-- [ ] Compare full live JVM and Rust MAIN/COMMON trees with accompanying C++
+- [x] Compare full live JVM and Rust MAIN/COMMON trees with accompanying C++
   for default/custom options, explicit aliases, rules, quoted identifiers,
   documentation, and independent nullability/type/name/alias mutations.
   Verify generation from another working directory with an empty `PATH` and
   keep oracle expectations outside the native compiler path.
-- [ ] Exercise every nullable scalar through shared Kotlin/C++ null and
+- [x] Exercise every nullable scalar through shared Kotlin/C++ null and
   present round trips, including zero, false, signed boundaries, unsigned
   maxima, ULong bits, floating values/NaN/infinities/signed zero, independently
   produced native optionals, repeated calls, ordered mixed arguments,
   primitive/boxed overload dispatch and observable `Void` effects.
-- [ ] Verify nullable String null-versus-empty and retained modified UTF-8
+- [x] Verify nullable String null-versus-empty and retained modified UTF-8
   behavior. Verify nullable Blob absence, present empty storage and present
   null shared pointers, incoming null-versus-empty engagement, byte patterns
   and the retained copy/lifetime behavior for present values.
-- [ ] Add documented temporary BlobNulls LIME/C++/Kotlin projections retaining
+- [x] Add documented temporary BlobNulls LIME/C++/Kotlin projections retaining
   its two exact declarations/definitions and original two test bodies. Hash
   originals/projections, keep upstream files unchanged and record deferred
   APIs. Require 47 combined upstream host JUnit and offline Robolectric tests
   per generator, plus the nullable probe and all earlier consumers.
-- [ ] Compile all emitted Kotlin and all generated C++/JNI/runtime sources
+- [x] Compile all emitted Kotlin and all generated C++/JNI/runtime sources
   for both generators. Execute host JNI and offline Robolectric under
   `-Xcheck:jni`. Capture full clean-reference and native logs, record the
   upstream present-scalar unboxing warning family and compare bounded
   method/kind/count fingerprints. Fail on unexpected warnings, fatal diagnostics,
   assertion failures and nonzero exits without suppressing checks or changing
   templates. Keep the warning limitation explicit in capability/evidence text.
-- [ ] Link complete native output with undefined symbols forbidden using NDK
+- [x] Link complete native output with undefined symbols forbidden using NDK
   r24 at API 24 for arm64-v8a and x86_64. Verify ELF architecture and nullable
   overload exports. Label host/runtime, Android link and device-execution
   evidence separately.
-- [ ] Verify mixed-input no-write failures for all new guards and retain
+- [x] Verify mixed-input no-write failures for all new guards and retain
   every earlier negative except admitted nullable method cases. Pass
   formatting, offline all-target Clippy, Rust/Python tests, release build,
   live template identity and retained C++ comparison gates. Complete
@@ -783,3 +783,29 @@ Keep later-stage items open until their broader acceptance gates pass.
   Python tests passed. All 318 templates and 41 render fixtures matched. Both
   C++ paths matched 1,878 smoke and 1,160 functional files and preserved the
   two expected strict validation failures.
+- A3c release checks on clean `2bfc5f419` matched 3,903 files across 65 live
+  JVM comparisons. The nine nullable probe cases covered options, names,
+  documentation, and independent type and nullability changes. Native
+  generation succeeded from a separate directory with an empty `PATH`.
+  The combined static functional model matched all 93 files and passed 47
+  host JUnit and offline Robolectric tests per generator. The temporary
+  BlobNulls projections preserved both upstream declarations, definitions
+  and test bodies.
+  [A3c release evidence](tools/android-kotlin-oracle/results/a3c-evidence.json)
+- The nullable probe passed null and present round trips for all 13 built-in
+  static method value types. It checked scalar boundaries, primitive and boxed
+  overload dispatch, String and Blob null versus empty cases, and JNI copy
+  isolation. The two generators matched the complete CheckJNI warning
+  fingerprint for the existing boxed scalar unboxing diagnostic. Each
+  nullable host and offline Robolectric run reported 37 warnings across 15
+  method and warning kind pairs. The full offline suite passed 57 tests per
+  generator. The Rust-generated JNI libraries linked at API 24 for
+  `arm64-v8a` and `x86_64` with verified exports.
+- All 199 rejected cases preserved both output directories. Five live JVM
+  probes produced duplicate JNI names and corresponding Kotlin compiler
+  errors for nullable overload collisions. Independent Sol 6.1 xhigh review
+  matched two additional 149-file trees, compiled both Kotlin trees and
+  checked 58 C++ units and 22 no-write failures. Formatting, all-target
+  Clippy, 192 Rust tests and 53 Python tests passed. All 318 templates and 41
+  render fixtures matched. Both C++ paths matched 1,878 smoke and 1,160
+  functional files and preserved the two expected strict validation failures.
