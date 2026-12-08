@@ -97,7 +97,7 @@ fn basic_descriptor(id: &str) -> Result<&'static str, String> {
         _ => Err(format!("unsupported Android/Kotlin basic type {id}")),
     }
 }
-pub(crate) fn lime_descriptor(name: &str) -> Result<&'static str, String> {
+pub(crate) fn lime_descriptor(name: &str, nullable: bool) -> Result<&'static str, String> {
     let id = match name {
         "Void" => "VOID",
         "Byte" => "INT8",
@@ -115,7 +115,27 @@ pub(crate) fn lime_descriptor(name: &str) -> Result<&'static str, String> {
         "Blob" => "BLOB",
         _ => return Err(format!("unsupported Android/Kotlin type {name}")),
     };
-    basic_descriptor(id)
+    descriptor(id, nullable)
+}
+
+// Resolve actual JVM descriptors and JNI parameter types for both validation
+// and rendering, including widened boxed primitives.
+fn descriptor(id: &str, nullable: bool) -> Result<&'static str, String> {
+    let basic = basic_descriptor(id)?;
+    Ok(if nullable {
+        match basic {
+            "B" => "Ljava/lang/Byte;",
+            "S" => "Ljava/lang/Short;",
+            "I" => "Ljava/lang/Integer;",
+            "J" => "Ljava/lang/Long;",
+            "Z" => "Ljava/lang/Boolean;",
+            "F" => "Ljava/lang/Float;",
+            "D" => "Ljava/lang/Double;",
+            other => other,
+        }
+    } else {
+        basic
+    })
 }
 pub(crate) fn basic_type_names(descriptor: &str) -> (&'static str, &'static str) {
     match descriptor {
@@ -131,6 +151,32 @@ pub(crate) fn basic_type_names(descriptor: &str) -> (&'static str, &'static str)
         "[B" => ("ByteArray", "jbyteArray"),
         _ => unreachable!("supported basic descriptors are exhaustive"),
     }
+}
+pub(crate) fn jni_type(descriptor: &str) -> &'static str {
+    match descriptor {
+        "Ljava/lang/Byte;"
+        | "Ljava/lang/Short;"
+        | "Ljava/lang/Integer;"
+        | "Ljava/lang/Long;"
+        | "Ljava/lang/Boolean;"
+        | "Ljava/lang/Float;"
+        | "Ljava/lang/Double;" => "jobject",
+        _ => basic_type_names(descriptor).1,
+    }
+}
+fn reference_descriptor(g: &Graph, v: &Value) -> Result<(&'static str, bool), String> {
+    let typ = get(g, v, "type")?;
+    let id = get(g, &typ, "typeId")?;
+    let nullable = get(g, v, "isNullable")?
+        .as_bool()
+        .ok_or("invalid nullability")?;
+    let desc = descriptor(
+        id.get("name")
+            .and_then(Value::as_str)
+            .ok_or("invalid type id")?,
+        nullable,
+    )?;
+    Ok((desc, nullable))
 }
 impl Resolver {
     pub(crate) fn new(
@@ -205,7 +251,7 @@ impl Resolver {
     fn signature(&self, g: &Graph, v: &Value) -> Result<String, String> {
         match class(g, v)? {
             "LimeReturnType" => self.signature(g, &get(g, v, "typeRef")?),
-            "LimeBasicTypeRef" => self.signature(g, &get(g, v, "type")?),
+            "LimeBasicTypeRef" => Ok(reference_descriptor(g, v)?.0.into()),
             "LimeBasicType" => {
                 let id = get(g, v, "typeId")?;
                 Ok(basic_descriptor(
@@ -255,8 +301,16 @@ impl Resolver {
                     .join("\n"))
             }
             "LimeReturnType" => self.default_name(g, &get(g, v, "typeRef")?),
-            "LimeBasicTypeRef"
-            | "LimeDirectTypeRef"
+            "LimeBasicTypeRef" => {
+                let (desc, nullable) = reference_descriptor(g, v)?;
+                if matches!(self.target, Target::Kotlin) {
+                    let basic = self.default_name(g, &get(g, v, "type")?)?;
+                    Ok(format!("{basic}{}", if nullable { "?" } else { "" }))
+                } else {
+                    Ok(jni_type(desc).to_owned())
+                }
+            }
+            "LimeDirectTypeRef"
             | "LimeLazyTypeRef"
             | "LimeAmbiguousTypeRef"
             | "LimePositionalTypeRef" => self.default_name(g, &get(g, v, "type")?),

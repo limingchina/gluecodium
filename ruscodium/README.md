@@ -82,13 +82,27 @@ omitted, both source sets go to `--output`. The command renders the original
 Mustache templates and runs without a JVM or the Android SDK.
 
 The command supports top-level final classes with static functions over
-non-null primitive scalars, `String` and `Blob`, including `Void` returns.
+primitive scalars, `String` and `Blob`, including nullable parameters and
+results and non-null `Void` returns. Properties and constants accept the
+scalar types described below.
 Strings use `std::string` carrying JNI modified UTF-8 bytes. `Blob` maps to
 Kotlin `ByteArray` and C++ `std::shared_ptr<std::vector<uint8_t>>`. The JNI
-converters copy the bytes in both directions. A null native Blob pointer
-produces an empty Kotlin array. Overloads must have distinct
+converters copy the bytes in both directions. An absent optional String or
+Blob produces `null`. A present empty string produces an empty Kotlin string.
+A present Blob with a null native pointer produces an empty Kotlin array.
+Overloads must have distinct
 Kotlin/JVM parameter descriptors after widening unsigned types. For example,
-`UByte` and `Short` both map to Kotlin `Short`. Supply the C++ method
+`UByte` and `Short` both map to Kotlin `Short`, and their nullable forms both
+map to boxed `Short?`. Scalar and nullable scalar overloads are distinct.
+`String` and `String?` (and `Blob` and `Blob?`) share JVM descriptors.
+
+The original JNI runtime can emit OpenJDK `-Xcheck:jni` warnings for present
+boxed scalar arguments. Its wrapper-value calls do not check for a pending
+exception before later JNI work. The live reference generator exhibits the same
+behavior. Null scalar arguments and nullable String/Blob calls do not produce
+this warning in the reference probe.
+
+Supply the C++ method
 implementations when building the JNI library. An optional `--options` JSON
 file configures the Kotlin packages, C++ namespaces and copyright text.
 

@@ -311,7 +311,7 @@ fn validate_type(t: &TypeRef, position: TypePosition) -> Result<(), String> {
         _ => false,
     };
     if !t.builtin
-        || t.nullable
+        || (t.nullable && (position == TypePosition::ScalarValue || t.name == "Void"))
         || !t.args.is_empty()
         || !t.annotations.is_empty()
         || !t.docs.is_empty()
@@ -1159,10 +1159,11 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         };
                         let param_type = param.ty.as_ref().ok_or("missing parameter type")?;
                         validate_type(param_type, TypePosition::MethodParameter)?;
-                        let descriptor =
-                            crate::template::native_android::lime_descriptor(&param_type.name)?;
-                        let (_, jni_type) =
-                            crate::template::native_android::basic_type_names(descriptor);
+                        let descriptor = crate::template::native_android::lime_descriptor(
+                            &param_type.name,
+                            param_type.nullable,
+                        )?;
+                        let jni_type = crate::template::native_android::jni_type(descriptor);
                         // The JNI template prefixes every parameter name with `j`.
                         if jni_type
                             .strip_prefix('j')
@@ -1191,7 +1192,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             ));
                         }
                         signature.push_str(descriptor);
-                        cpp_signature.push(param_type.name.clone());
+                        cpp_signature.push((param_type.name.clone(), param_type.nullable));
                     }
                     if params.iter().any(|p| params.contains(&format!("j{p}"))) {
                         return Err("JNI parameter and local name collision".into());
@@ -1286,7 +1287,11 @@ pub fn generate(
         let type_id = graph
             .property(&basic, "typeId")?
             .ok_or("missing return type ID")?;
-        let is_void = type_id.get("name").and_then(Value::as_str) == Some("VOID");
+        let is_void = type_id.get("name").and_then(Value::as_str) == Some("VOID")
+            && graph
+                .property(&reference, "isNullable")?
+                .and_then(|v| v.as_bool())
+                == Some(false);
         graph
             .nodes
             .get_mut(&id)

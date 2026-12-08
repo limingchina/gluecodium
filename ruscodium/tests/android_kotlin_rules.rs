@@ -304,8 +304,6 @@ fn string_methods_render_reference_conversion_and_ordered_overload_descriptors()
 #[test]
 fn string_scope_and_ordered_jni_typedef_shadow_are_checked_with_effective_names() {
     for source in [
-        "class Service { static fun f(value: String?) }",
-        "class Service { static fun f(): String? }",
         "class Service { static property text: String\n }",
         "class Service { const text: String = \"abc\"\n }",
         "class Service { static fun f(string: Int, value: String) }",
@@ -396,8 +394,6 @@ fn blob_methods_render_reference_conversion_and_ordered_descriptors() {
 #[test]
 fn blob_scope_and_ordered_typedef_shadow_are_checked() {
     for source in [
-        "class Service { static fun f(value: Blob?) }",
-        "class Service { static fun f(): Blob? }",
         "class Service { static property value: Blob\n }",
         "class Service { const value: Blob = {}\n }",
         "class Service { static fun f(byte_array: Int, value: Blob) }",
@@ -456,6 +452,15 @@ fn blob_class_shadow_checks_all_normalized_packages_and_effective_names() {
     assert!(validate(&same, &Options::default())
         .unwrap_err()
         .contains("ByteArray"));
+    let mut nullable = multi("class ByteArray {}", "sample.foobar");
+    nullable.files[1].declarations[0].children[0]
+        .ty
+        .as_mut()
+        .unwrap()
+        .nullable = true;
+    assert!(validate(&nullable, &Options::default())
+        .unwrap_err()
+        .contains("ByteArray"));
     let alias = multi(
         r#"@Kotlin("ByteArray") class Something {}"#,
         "sample.foobar",
@@ -477,4 +482,145 @@ fn blob_class_shadow_checks_all_normalized_packages_and_effective_names() {
         &Options::default(),
     )
     .unwrap();
+}
+
+#[test]
+fn nullable_builtin_methods_render_boxed_and_reference_conversions() {
+    let types = [
+        ("Byte", "Byte", "jobject"),
+        ("UByte", "Short", "jobject"),
+        ("Short", "Short", "jobject"),
+        ("UShort", "Int", "jobject"),
+        ("Int", "Int", "jobject"),
+        ("UInt", "Long", "jobject"),
+        ("Long", "Long", "jobject"),
+        ("ULong", "Long", "jobject"),
+        ("Boolean", "Boolean", "jobject"),
+        ("Float", "Float", "jobject"),
+        ("Double", "Double", "jobject"),
+        ("String", "String", "jstring"),
+        ("Blob", "ByteArray", "jbyteArray"),
+    ];
+    let mut source = String::from("class Service {\n");
+    for (index, (lime, _, _)) in types.iter().enumerate() {
+        source.push_str(&format!(
+            "static fun value{index}(value: {lime}?): {lime}?\n"
+        ));
+    }
+    source.push_str("static fun mixed(first: Int?, second: String, third: Blob?): Void\nstatic fun result(): Boolean?\n}");
+    let files = generate(
+        &model(&source),
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let find = |suffix: &str| {
+        &files
+            .iter()
+            .find(|f| f.path.to_string_lossy().ends_with(suffix))
+            .unwrap()
+            .contents
+    };
+    let kotlin = find("Service.kt");
+    let jni = find("com_example_sample_Service.cpp");
+    for (index, (_, kt, jni_type)) in types.iter().enumerate() {
+        assert!(
+            kotlin.contains(&format!("fun value{index}(value: {kt}?) : {kt}?")),
+            "{kotlin}"
+        );
+        assert!(jni.contains(&format!("{jni_type}\nJava_com_example_sample_Service_value{index}(JNIEnv* _jenv, jobject _jinstance, {jni_type} jvalue)")), "{jni}");
+    }
+    for expected in [
+        "::jni::make_non_releasing_ref(jvalue)",
+        "::jni::TypeId<::optional< int32_t >>{}",
+        "::jni::TypeId<::optional< ::std::string >>{}",
+        "return ::jni::convert_to_jni(_jenv, _result).release();",
+        "jobject jfirst, jstring jsecond, jbyteArray jthird",
+    ] {
+        assert!(jni.contains(expected), "missing {expected} in {jni}");
+    }
+}
+
+#[test]
+fn nullable_overloads_use_ordered_descriptors_and_cpp_nullability() {
+    let source = r#"class Service {
+        static fun f(value: Int): Int
+        static fun f(value: Int?): Int?
+        static fun f(): Int?
+        static fun f(first: Int?, second: Boolean): Int?
+        static fun f(first: Boolean, second: Int?): Int?
+    }"#;
+    let files = generate(
+        &model(source),
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let jni = &files
+        .iter()
+        .find(|f| f.path.ends_with("com_example_sample_Service.cpp"))
+        .unwrap()
+        .contents;
+    for symbol in [
+        "Service_f__I(",
+        "Service_f__Ljava_lang_Integer_2(",
+        "Service_f__(",
+        "Service_f__Ljava_lang_Integer_2Z(",
+        "Service_f__ZLjava_lang_Integer_2(",
+    ] {
+        assert!(jni.contains(symbol), "missing {symbol} in {jni}");
+    }
+    for (left, right) in [
+        ("UByte?", "Short?"),
+        ("UShort?", "Int?"),
+        ("UInt?", "Long?"),
+        ("Long?", "ULong?"),
+        ("String", "String?"),
+        ("Blob", "Blob?"),
+    ] {
+        let source = format!("class Service {{ @Kotlin(\"same\") static fun a(v: {left}) @Kotlin(\"same\") static fun b(v: {right}) }}");
+        assert!(
+            validate(&model(&source), &Options::default())
+                .unwrap_err()
+                .contains("collision"),
+            "{source}"
+        );
+    }
+    assert!(validate(
+        &model("class Service { static fun f(): Int static fun f(): Int? }"),
+        &Options::default()
+    )
+    .is_err());
+}
+
+#[test]
+fn nullable_scope_and_actual_ordered_jni_typedef_guards() {
+    for source in [
+        "class Service { static property value: Int?\n }",
+        "class Service { const value: Int? = 1\n }",
+        "class Service { static fun f(): Void? }",
+        "class Other {}\nclass Service { static fun f(value: Other?) }",
+        "typealias Alias = Int\nclass Service { static fun f(value: Alias?) }",
+        "class Service { static fun f(value: Date?) }",
+        "class Service { static fun f(value: Duration?) }",
+        "class Service { static fun f(value: Locale?) }",
+        "class Service { static fun f(value: List<Int>?) }",
+        "class Service { static fun f(string: Int, value: String?) }",
+        "class Service { static fun f(byte_array: Int, value: Blob?) }",
+        r#"class Service { static fun f(@Kotlin("object") first: Int, value: Int?) }"#,
+    ] {
+        assert!(
+            validate(&model(source), &Options::default()).is_err(),
+            "accepted {source}"
+        );
+    }
+    for source in [
+        "class Service { static fun f(string: String?) }",
+        "class Service { static fun f(value: String?, string: Int) }",
+        "class Service { static fun f(byte_array: Blob?) }",
+        "class Service { static fun f(value: Blob?, byte_array: Int) }",
+        "class Service { static fun f(string: Int, value: Int?) }",
+    ] {
+        validate(&model(source), &Options::default()).unwrap_or_else(|e| panic!("{source}: {e}"));
+    }
 }
