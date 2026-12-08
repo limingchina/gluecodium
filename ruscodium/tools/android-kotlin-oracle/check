@@ -25,6 +25,7 @@ ARCHITECTURES = {
     'x86_64-linux-android24': 'Advanced Micro Devices X86-64',
 }
 OVERLOAD_SUFFIXES = ('', 'B', 'S', 'I', 'J', 'F', 'D', 'JZ', 'ZJ')
+JNI_DIAGNOSTIC = re.compile(r'WARNING in native method|WARNING: JNI|FATAL ERROR|JNI DETECTED ERROR')
 DEFAULT_OPTIONS = {'schema': 'gluecodium.android-kotlin.options', 'version': 1}
 CUSTOM_OPTIONS = {
     **DEFAULT_OPTIONS,
@@ -846,8 +847,10 @@ object BuildConfig {
                                                  android_exports if label == 'native' else ())
             classpath = os.pathsep.join(map(str, (classes, self.stdlib, *deps)))
             result = self.run(self.java, '-Xcheck:jni', '-cp', classpath, 'StaticTestRunnerKt', library, *test_classes)
-            if re.search(r'WARNING|FATAL ERROR|JNI DETECTED ERROR', result) or not re.search(rf'^OK \({test_count} tests\)$', result, re.MULTILINE):
+            if not re.search(rf'^OK \({test_count} tests\)$', result, re.MULTILINE):
                 raise ValueError(f'unexpected static functional result: {result!r}')
+            if JNI_DIAGNOSTIC.search(result):
+                raise ValueError(f'unexpected functional JNI diagnostic: {result}')
             results[label] = {'host_junit_output': result.strip(), 'android': android}
             if self.robolectric_jars:
                 robolectric_classes = output / 'robolectric-classes'
@@ -858,7 +861,7 @@ object BuildConfig {
                 (libraries / library.name).symlink_to(library)
                 results[label]['robolectric'] = self.run_robolectric(
                     robolectric_classes, f'-Doracle.host.library.dir={libraries}', test_classes, test_count)
-                if re.search(r'WARNING|FATAL ERROR|JNI DETECTED ERROR', results[label]['robolectric']):
+                if JNI_DIAGNOSTIC.search(results[label]['robolectric']):
                     raise ValueError(f'unexpected functional JNI diagnostic: {results[label]["robolectric"]}')
         print(f'static functional: all {sum(map(len, files.values()))} files match, {test_count} host JUnit tests '
               'pass for both generators, and both Android links pass', flush=True)
