@@ -451,6 +451,73 @@ Keep later-stage items open until their broader acceptance gates pass.
   material findings, record fresh A3b evidence and update tested capability
   documentation only after verification.
 
+## A3c nullable built-in static method conversions
+
+- [ ] Commit the Sol 6.1 max A3c plan and this unchecked task list before
+  Terra 6.1 xhigh implementation. Preserve the original production Mustache
+  templates and all prior supported behavior.
+- [ ] Admit nullable parameters/results for all eleven scalar types plus
+  String and Blob on existing static methods, including zero/multiple
+  arguments, nullable/non-null mixtures and `Void` side-effect methods.
+  Retain declaration-position guards for nullable properties/constants,
+  `Void?`, defaults, named/aliased/collection types and other deferred APIs.
+- [ ] Derive nullable Kotlin/JNI names and JVM descriptors from canonical
+  native nullability, reuse the existing C++ optional resolver, and share
+  descriptor derivation between validation and rendering. Preserve the
+  non-null-only void rule and the complete source-set/runtime inventory.
+- [ ] Include nullability in C++ signature keys and accept actual
+  primitive/boxed scalar overloads. Check compiled Kotlin descriptors,
+  mangled wrapper descriptors, argument ordering and exported JNI symbols.
+  Reject widened nullable scalar, reference-nullability and return-only
+  collisions before writes, retaining their live JVM/Kotlin failure evidence.
+- [ ] Preserve the ordered JNI typedef check using actual nullable JNI
+  types. Keep `object` rejected by the existing Kotlin keyword guard for
+  default names, aliases and rules. Retain nullable String/Blob positive and
+  negative order cases, all parameter/local-name guards and package-local
+  ByteArray shadow checks across separate inputs and normalized packages.
+- [ ] Use only the original non-primitive JNI branch, BoxingConversionUtils
+  scalar optional overloads and JniCppConversionUtils String/Blob optional
+  overloads. Preserve incoming non-owning references, optional TypeIds,
+  outgoing released local references, normal converter includes, common
+  runtime files and optional headers without adding runtime replacements.
+- [ ] Compare full live JVM and Rust MAIN/COMMON trees with accompanying C++
+  for default/custom options, explicit aliases, rules, quoted identifiers,
+  documentation, and independent nullability/type/name/alias mutations.
+  Verify generation from another working directory with an empty `PATH` and
+  keep oracle expectations outside the native compiler path.
+- [ ] Exercise every nullable scalar through shared Kotlin/C++ null and
+  present round trips, including zero, false, signed boundaries, unsigned
+  maxima, ULong bits, floating values/NaN/infinities/signed zero, independently
+  produced native optionals, repeated calls, ordered mixed arguments,
+  primitive/boxed overload dispatch and observable `Void` effects.
+- [ ] Verify nullable String null-versus-empty and retained modified UTF-8
+  behavior. Verify nullable Blob absence, present empty storage and present
+  null shared pointers, incoming null-versus-empty engagement, byte patterns
+  and the retained copy/lifetime behavior for present values.
+- [ ] Add documented temporary BlobNulls LIME/C++/Kotlin projections retaining
+  its two exact declarations/definitions and original two test bodies. Hash
+  originals/projections, keep upstream files unchanged and record deferred
+  APIs. Require 47 combined upstream host JUnit and offline Robolectric tests
+  per generator, plus the nullable probe and all earlier consumers.
+- [ ] Compile all emitted Kotlin and all generated C++/JNI/runtime sources
+  for both generators. Execute host JNI and offline Robolectric under
+  `-Xcheck:jni`. Capture full clean-reference and native logs, record the
+  upstream present-scalar unboxing warning family and compare bounded
+  method/kind fingerprints. Fail on unexpected warnings, fatal diagnostics,
+  assertion failures and nonzero exits without suppressing checks or changing
+  templates. Keep the warning limitation explicit in capability/evidence text.
+- [ ] Link complete native output with undefined symbols forbidden using NDK
+  r24 at API 24 for arm64-v8a and x86_64. Verify ELF architecture and nullable
+  overload exports. Label host/runtime, Android link and device-execution
+  evidence separately.
+- [ ] Verify mixed-input no-write failures for all new guards and retain
+  every earlier negative except admitted nullable method cases. Pass
+  formatting, offline all-target Clippy, Rust/Python tests, release build,
+  live template identity and retained C++ comparison gates. Complete
+  independent Sol 6.1 xhigh review, resolve material findings, record fresh
+  A3c evidence and update tested capability documentation before committing
+  verification and updating stacked PR #15.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with broader escaped identifiers, duplicate type disambiguation,
@@ -458,8 +525,8 @@ Keep later-stage items open until their broader acceptance gates pass.
   property documentation beyond A2g/A2h, and broader property and constant
   forms. Duplicate type disambiguation depends on named type-reference
   coverage in A3/A4.
-- [ ] Complete A3 beyond A3b: String/Blob properties/constants and broader
-  String/Blob APIs, nullable/boxed values, type aliases, enums,
+- [ ] Complete A3 beyond the planned A3c slice with nullable and String/Blob
+  properties/constants, broader nullable and String/Blob APIs, type aliases, enums,
   structs/defaults/field constructors, collections, Date/Duration/Locale and
   their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,

@@ -838,6 +838,184 @@ xhigh implementation. Commit implementation and verification separately, then
 update stacked PR #15 for `ruscodium/android-kotlin` after the requested
 review. All committed changes and evidence remain under `ruscodium/`.
 
+### A3c nullable built-in static method conversions
+
+At the verified A3b baseline `49afbefa6`, admit nullable forms of all 13
+currently supported built-in value types on the existing non-throwing static
+method parameters and results. Cover Byte, UByte, Short, UShort, Int, UInt,
+Long, ULong, Boolean, Float, Double, String and Blob together. Permit
+zero-argument nullable results, multiple nullable arguments, mixtures with
+their non-null forms and earlier admitted types, and nullable parameters on
+`Void` methods. Preserve the existing scalar properties/constants, explicit
+Kotlin names, naming rules, bounded quoted identifiers and documentation.
+Keep nullable properties/constants, `Void?`, parameter defaults, type aliases,
+named types, collections, constructors, instance APIs, external converters and
+additional annotations unsupported. This increment leaves broader A3 parity
+open.
+
+Use the canonical native `TypeRef.nullable` and graph
+`LimeBasicTypeRef.isNullable` facts throughout validation and rendering. Keep
+the underlying `LimeBasicType` unchanged. Kotlin type references append `?`,
+JNI nullable scalar references become `jobject`, and the existing C++ resolver
+supplies the configured internal `optional<T>` spelling and includes. A
+`LimeReturnType` delegates to its type reference. Preserve the upstream rule
+that only a non-null `Void` result is void. Reject `Void?` before output even
+though live JVM generation accepts it and emits C++ `optional<void>` that
+fails compilation. Render the original production Kotlin, JNI and C++
+Mustache templates without edits. The reference rules are in
+[KotlinNameResolver](../gluecodium/src/main/java/com/here/gluecodium/generator/kotlin/KotlinNameResolver.kt),
+[JniNameResolver](../gluecodium/src/main/java/com/here/gluecodium/generator/jni/JniNameResolver.kt)
+and [LimeReturnType](../lime-runtime/src/main/java/com/here/gluecodium/model/lime/LimeReturnType.kt).
+
+| Nullable LIME type | Kotlin type | JNI type | JVM descriptor |
+| --- | --- | --- | --- |
+| `Byte?` | `Byte?` | `jobject` | `Ljava/lang/Byte;` |
+| `UByte?`, `Short?` | `Short?` | `jobject` | `Ljava/lang/Short;` |
+| `UShort?`, `Int?` | `Int?` | `jobject` | `Ljava/lang/Integer;` |
+| `UInt?`, `Long?`, `ULong?` | `Long?` | `jobject` | `Ljava/lang/Long;` |
+| `Boolean?` | `Boolean?` | `jobject` | `Ljava/lang/Boolean;` |
+| `Float?` | `Float?` | `jobject` | `Ljava/lang/Float;` |
+| `Double?` | `Double?` | `jobject` | `Ljava/lang/Double;` |
+| `String?` | `String?` | `jstring` | `Ljava/lang/String;` |
+| `Blob?` | `ByteArray?` | `jbyteArray` | `[B` |
+
+Derive descriptors with nullability once and share that derivation between
+scope validation, JNI signatures and overload rendering. Include nullability
+in the C++ parameter signature key so valid scalar/non-null and nullable
+overloads remain distinct. Verify actual Kotlin descriptors and exported JNI
+names for these pairs, zero-argument overload suffixes and ordered mixtures.
+For example `Int` and `Int?` permit distinct `I` and
+`Ljava/lang/Integer;` suffixes, with the latter mangled to
+`Ljava_lang_Integer_2`. Exercise dispatch with explicitly typed nullable
+locals and typed non-null values. Preserve collision rejection after unsigned
+widening, including `UByte?` versus `Short?`, `UShort?` versus `Int?` and the
+nullable Long group. Reject return-only differences and reference-nullability
+overloads such as `String` versus `String?` or `Blob` versus `Blob?`, whose
+JVM descriptors are identical. The unchanged JVM generator emits duplicate JNI
+symbols for these cases and the Kotlin compiler confirms the clashes. Keep
+the existing effective-name, C++, JNI symbol and output-path guards.
+
+Keep the existing ordered JNI typedef check using each parameter's actual
+nullable JNI type. Live JVM output with an earlier effective Kotlin name
+`object` hides the `jobject` typedef required by a later boxed scalar
+parameter, but `object` is already a rejected Kotlin hard keyword for default
+names, explicit aliases and naming rules. Preserve that existing rejection
+without inventing a new admission or diagnostic requirement. The C++
+reverse-order and same-parameter cases establish the typedef's lexical
+behavior without making `object` a supported Kotlin identifier. Exercise
+the corresponding supported positive and negative order cases with
+`string` and `byteArray` when the later parameter is nullable String or Blob.
+Retain all parameter/local name guards and the package-local `ByteArray`
+shadow guard across separate inputs, including packages normalized from
+underscores and class aliases or rules. Nullable Blob uses the same
+unqualified Kotlin `ByteArray` spelling and needs the same package analysis.
+
+Nullable values take the existing non-primitive JNI conversion branch.
+Incoming references use `make_non_releasing_ref` and `convert_from_jni` with
+the native optional `TypeId`. Results use `convert_to_jni(...).release()`.
+The already emitted COMMON `BoxingConversionUtils.h/.cpp` handles the eleven
+scalar mappings. Its nullable conversion returns an absent optional for a
+null JVM reference, otherwise calls the wrapper's primitive-value method.
+An absent native optional returns a null reference and a present optional
+boxes its value with the existing unsigned widening. String and Blob use the
+optional overloads in the already emitted `JniCppConversionUtils.h/.cpp`.
+The normal `ArrayConversionUtils.h` include exposes all these converters.
+Preserve the complete MAIN/COMMON inventories, converter includes, optional
+headers and every runtime translation unit. Add no nullable-specific
+conversion file or handwritten runtime replacement.
+
+The live planning probe compiled every generated Kotlin and C++/JNI/runtime
+source and executed null and present round trips for all 13 types with the
+unchanged JVM output. It also exposed an upstream CheckJNI limitation on
+present boxed scalar arguments. `convert_optional_from_jni` invokes
+`call_java_method`, which performs `Call<Type>Method` without checking for a
+pending exception before later JNI work. OpenJDK 17 with `-Xcheck:jni` reports
+`JNI call made without checking exceptions when required to from
+Call<Type>MethodV`. The result assertions still pass. Isolated null-only
+scalar calls and nullable String/Blob calls produced no such warnings.
+Preserve and document this runtime behavior while porting the unchanged
+templates. Capture full runtime logs and derive a bounded warning fingerprint
+from clean live reference runs, including the warning kind and responsible
+generated method. Compare native runs against that baseline and fail for
+unexpected warnings, fatal JNI diagnostics, failed assertions or nonzero
+exits. Do not suppress `-Xcheck:jni`, alter the runtime or describe this
+slice as warning-free JNI. Source provenance and both generators' logs must
+make the limitation reviewable. The relevant runtime paths are in
+[BoxingConversionUtilsImplementation.mustache](../gluecodium/src/main/resources/templates/jni/utils/BoxingConversionUtilsImplementation.mustache)
+and [JniCallJavaMethodHeader.mustache](../gluecodium/src/main/resources/templates/jni/utils/JniCallJavaMethodHeader.mustache).
+
+Use one bounded nullable probe and shared Kotlin/C++ consumer covering every
+scalar mapping with null, present zero, signed boundaries, widened unsigned
+maxima and the `ULong`/signed Long bit representation. Cover both Boolean
+values, ordinary floating values, infinities, NaN and signed zero using
+appropriate value/bit assertions. Prove that present zero and false remain
+engaged optionals. Include independently constructed native present and
+absent results, multiple ordered nullable arguments, nullable/non-null scalar
+overloads, mixed String/Blob/scalar signatures and observable `Void` side
+effects. Exercise repeated crossings without depending on boxed-object
+identity or adding range checks absent from upstream.
+
+For nullable String, distinguish null from a present empty string in both
+directions and retain the established JNI modified UTF-8 checks for embedded
+U+0000, BMP and supplementary characters. For nullable Blob, distinguish an
+absent optional returning null, a present empty vector returning a non-null
+empty array, and a present optional containing a null native shared pointer
+also returning a non-null empty array through the existing Blob converter.
+Verify that incoming null becomes an absent optional and incoming empty
+arrays become present storage. Retain the byte-pattern and copy/lifetime
+checks for present values. These checks add no arbitrary native-string
+encoding, allocation-failure, exception-propagation or oversized-array
+guarantees.
+
+Add the existing `BlobNulls` API to the combined `static_functional` model
+through documented temporary projections of `Blobs.lime`, `Blobs.cpp` and
+`BlobsTest.kt`. Retain its exact two static declarations, C++ definitions and
+the original `blobNullsBreakingNull` and `blobNullsValidNull` test bodies,
+imports and assertions. Remove only the unrelated ArraysByteBuffer and
+BlobDefaults portions and their dependencies from this projection. Hash
+originals and projections and use identical projected sources for both
+generators. Preserve upstream files and keep their deferred struct,
+collection, exception and instance tests explicitly recorded. Together with
+the 45 retained scalar/String/Blob tests, require 47 host JUnit and offline
+Robolectric tests per generator, plus the new nullable probe and every
+earlier consumer. `NullableTest.kt` still depends on instance and struct APIs
+and remains deferred. Do not relabel an invented static version as the
+original nullable suite.
+
+Compare every MAIN/COMMON relative path, actual source set and exact byte
+against fresh independent JVM processes, including accompanying C++ and the
+full common runtime. Cover default/custom packages and namespaces, explicit
+aliases, naming rules, quoted identifiers and admitted documentation in the
+nullable probe. Mutate nullability, underlying type, declaration/parameter
+name and alias independently and verify the corresponding changed and
+unchanged trees. Expected files and manifests must never feed generation.
+Run a nullable case from another working directory with an empty `PATH`.
+The native compiler retains its Java-free generation contract even though
+its emitted JNI runtime is executed by a JVM consumer during verification.
+
+Compile all emitted Kotlin and every generated C++/JNI implementation for
+both generators. Run the combined functional model and nullable consumer
+under host JNI and offline Robolectric with `-Xcheck:jni`, recording the
+reference warning limitation above. Link the complete native output with
+undefined symbols forbidden using NDK r24 at API 24 for `arm64-v8a` and
+`x86_64`. Verify architecture and nullable/ordered-overload JNI exports.
+Keep host execution, Android native links and actual device execution
+separate. This increment provides no new device-execution evidence.
+
+Add mixed-input no-write failures for nullable properties/constants,
+`Void?`, nullable aliases/named types/collections and Date/Duration/Locale,
+unsupported annotations/defaults, widened or reference-nullability
+collisions, rejected `object` names, ordered JNI typedef shadowing and nullable ByteArray package
+shadowing. Retain every earlier negative except the exact nullable method
+types admitted here. Pass formatting, offline all-target Clippy,
+Rust/Python tests, release build, live template identity and retained C++
+comparison gates. Obtain independent Sol 6.1 xhigh review, resolve material
+findings and record fresh A3c provenance and evidence before updating tested
+capability claims. Commit this Sol 6.1 max plan and the unchecked A3c task
+list before Terra 6.1 xhigh implementation. Commit implementation and
+verification separately, then update stacked PR #15 after the requested
+review. All committed changes and evidence remain under `ruscodium/`.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at
