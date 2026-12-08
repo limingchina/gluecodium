@@ -503,7 +503,7 @@ Keep later-stage items open until their broader acceptance gates pass.
   for both generators. Execute host JNI and offline Robolectric under
   `-Xcheck:jni`. Capture full clean-reference and native logs, record the
   upstream present-scalar unboxing warning family and compare bounded
-  method/kind fingerprints. Fail on unexpected warnings, fatal diagnostics,
+  method/kind/count fingerprints. Fail on unexpected warnings, fatal diagnostics,
   assertion failures and nonzero exits without suppressing checks or changing
   templates. Keep the warning limitation explicit in capability/evidence text.
 - [ ] Link complete native output with undefined symbols forbidden using NDK
@@ -526,9 +526,9 @@ Keep later-stage items open until their broader acceptance gates pass.
   forms. Duplicate type disambiguation depends on named type-reference
   coverage in A3/A4.
 - [ ] Complete A3 beyond the planned A3c slice with nullable and String/Blob
-  properties/constants, broader nullable and String/Blob APIs, type aliases, enums,
-  structs/defaults/field constructors, collections, Date/Duration/Locale and
-  their converters.
+  properties/constants, broader nullable and String/Blob APIs, type aliases,
+  enums, structs/defaults/field constructors, collections, Date/Duration/Locale
+  and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
   wrapper-cache/no-cache ownership, equality and type repository behavior.
 - [ ] A5: Lambdas/listeners/proxies, errors/exceptions, external converters,

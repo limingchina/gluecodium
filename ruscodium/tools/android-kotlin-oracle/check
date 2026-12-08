@@ -725,7 +725,11 @@ class UseBlob {
                    'cpp_internal_namespace': ['lorem_ipsum', 'test'],
                    'copyright_header': copyright_file.read_text(encoding='utf-8')}
         test_classes = [f'{test_package}.{name}Test' for name in STATIC_CLASSES]
-        test_count = 45
+        test_count = 47
+        blob_null_lime = FUNCTIONAL / 'input/lime/Blobs.lime'
+        blob_null_cpp = FUNCTIONAL / 'input/src/cpp/Blobs.cpp'
+        blob_null_test = test_dir / 'BlobsTest.kt'
+        test_classes.append(f'{test_package}.BlobsTest')
         string_test = tests[-2]
         retained, marker, deferred = string_test.read_bytes().partition(b'    @org.junit.Test\n    fun stringRef() {')
         if (not marker or retained.count(b'    @org.junit.Test\n') != 4 or b'@org.junit.Test' in deferred
@@ -754,8 +758,33 @@ class UseBlob {
         if (blob_test.read_bytes().count(b'    @org.junit.Test\n') != 4
                 or tests[-1].read_bytes().count(b'    @org.junit.Test\n') != 6):
             raise ValueError('Blob projection must retain four tests and omit the two struct tests')
-        active_tests = [*tests[:-2], projection, blob_test]
-        files, jvm, native = self.compare_generation(folder, [*sources[:-1], blob_lime], options)
+        # Retain exact upstream BlobNulls declaration, definitions and both test bodies;
+        # omit ArraysByteBuffer, BlobDefaults and their deferred dependencies.
+        def project_between(path, before, start, end, after):
+            data = path.read_bytes()
+            if data.count(start) != 1 or end not in data.split(start, 1)[1]:
+                raise ValueError(f'unexpected BlobNulls projection markers in {path}')
+            head, rest = data.split(start, 1)
+            body, _ = rest.split(end, 1)
+            result = blob_dir / path.name
+            result.write_bytes(head.split(before, 1)[0] + start + body + after)
+            return result
+        null_lime = project_between(blob_null_lime, b'import another.', b'class BlobNulls {', b'}', b'}\n')
+        cpp_data = blob_null_cpp.read_bytes()
+        cpp_marker = b'std::shared_ptr<std::vector<uint8_t>>\nBlobNulls::get_breaking_null()'
+        if cpp_data.count(cpp_marker) != 1 or not cpp_data.rstrip().endswith(b'}'):
+            raise ValueError('unexpected BlobNulls C++ projection markers')
+        null_cpp = blob_dir / blob_null_cpp.name
+        null_cpp.write_bytes(cpp_data.split(b'#include "test/ArraysByteBuffer.h"', 1)[0]
+                             + b'#include "test/BlobNulls.h"\n\nnamespace test {\n'
+                             + cpp_marker + cpp_data.split(cpp_marker, 1)[1])
+        null_test = project_between(blob_null_test, b'    @org.junit.Test\n    fun methodWithByteBuffer_emptyArray()',
+                                    b'    @org.junit.Test\n    fun blobNullsBreakingNull()',
+                                    b'    @org.junit.Test\n    fun blobDefaultsEmpty()', b'}\n')
+        if null_test.read_bytes().count(b'    @org.junit.Test\n') != 2:
+            raise ValueError('BlobNulls projection must retain exactly two tests')
+        active_tests = [*tests[:-2], projection, blob_test, null_test]
+        files, jvm, native = self.compare_generation(folder, [*sources[:-1], blob_lime, null_lime], options)
         deps = (self.args.junit_jar or self.args.kotlin_lib / 'junit-4.13.2.jar',
                 self.args.hamcrest_jar or self.args.kotlin_lib / 'hamcrest-core-1.3.jar')
         if not all(dep.is_file() for dep in deps):
@@ -796,7 +825,9 @@ object BuildConfig {
 }
 ''', encoding='utf-8')
             robolectric_sources = [application, build_config]
-        android_exports = {'Java_com_here_android_test_StaticIntMethods_returnNextNumberInt8',
+        android_exports = {'Java_com_here_android_test_BlobNulls_getBreakingNull',
+                           'Java_com_here_android_test_BlobNulls_getValidNull',
+                           'Java_com_here_android_test_StaticIntMethods_returnNextNumberInt8',
                            'Java_com_here_android_test_StaticBooleanMethods_returnInvertedBoolean',
                            'Java_com_here_android_test_StaticFloatDoubleMethods_returnFloat',
                            'Java_com_here_android_test_StaticStringMethods_returnInputString',
@@ -811,11 +842,11 @@ object BuildConfig {
             kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
             implementation = sorted(p for directory in (main, common) for p in directory.rglob('*.cpp'))
             self.compile_kotlin(classes, [*kotlin, *host_tests, runner], deps)
-            library, android = self.build_native(output, main, common, [*implementation, *handwritten[:-1], blob_cpp],
+            library, android = self.build_native(output, main, common, [*implementation, *handwritten[:-1], blob_cpp, null_cpp],
                                                  android_exports if label == 'native' else ())
             classpath = os.pathsep.join(map(str, (classes, self.stdlib, *deps)))
             result = self.run(self.java, '-Xcheck:jni', '-cp', classpath, 'StaticTestRunnerKt', library, *test_classes)
-            if not re.search(rf'^OK \({test_count} tests\)$', result, re.MULTILINE):
+            if re.search(r'WARNING|FATAL ERROR|JNI DETECTED ERROR', result) or not re.search(rf'^OK \({test_count} tests\)$', result, re.MULTILINE):
                 raise ValueError(f'unexpected static functional result: {result!r}')
             results[label] = {'host_junit_output': result.strip(), 'android': android}
             if self.robolectric_jars:
@@ -827,18 +858,22 @@ object BuildConfig {
                 (libraries / library.name).symlink_to(library)
                 results[label]['robolectric'] = self.run_robolectric(
                     robolectric_classes, f'-Doracle.host.library.dir={libraries}', test_classes, test_count)
+                if re.search(r'WARNING|FATAL ERROR|JNI DETECTED ERROR', results[label]['robolectric']):
+                    raise ValueError(f'unexpected functional JNI diagnostic: {results[label]["robolectric"]}')
         print(f'static functional: all {sum(map(len, files.values()))} files match, {test_count} host JUnit tests '
               'pass for both generators, and both Android links pass', flush=True)
         if self.robolectric_jars:
             print(f'static functional: all {test_count} selected upstream tests pass offline under Robolectric for both generators',
                   flush=True)
-        return {'upstream_inputs': file_hashes([*sources, *handwritten, *tests, copyright_file], REPO),
+        return {'upstream_inputs': file_hashes([*sources, *handwritten, *tests, blob_null_lime, blob_null_cpp, blob_null_test, copyright_file], REPO),
                 'host_test_sources': file_hashes([*host_tests, runner], folder),
                 'host_test_count': test_count,
                 'robolectric_sources': {str(p): digest(p.read_bytes()) for p in robolectric_sources},
                 'projected_string_test': file_hashes([projection], folder),
                 'deferred_test': f'{test_package}.StaticStringMethodsTest.stringRef',
                 'projected_blob_sources': file_hashes([blob_lime, blob_cpp, blob_test], folder),
+                'projected_blob_null_sources': file_hashes([null_lime, null_cpp, null_test], folder),
+                'deferred_nullable_suite': 'NullableTest.kt depends on instance and struct APIs',
                 'deferred_blob_tests': [f'{test_package}.StaticByteArrayMethodsTest.reverseBlobInStruct_{name}'
                                         for name in ('smallBlob', 'emptyBlob')],
                 'options_sha256': digest((folder / 'options.json').read_bytes()),
@@ -1056,7 +1091,7 @@ unused.option = ignoré
         return {'outputs': files, 'mutated_inputs': manifest_inputs(mutated), 'mutated_outputs': mutated_files,
                 'equivalents': equivalents, **runtime}
 
-    def binding_runtime(self, folder, jvm, native, consumer, handwritten_source, exports):
+    def binding_runtime(self, folder, jvm, native, consumer, handwritten_source, exports, nullable=False):
         robolectric_sources = []
         if self.robolectric_jars:
             runner = folder / 'BindingRobolectricTest.kt'
@@ -1087,16 +1122,129 @@ class BindingRobolectricTest {
                                                  exports if label == 'native' else ())
             outcome = self.run(self.java, '-Xcheck:jni', '-cp', f'{classes}:{self.stdlib}',
                                f'{consumer.stem}Kt', library).strip()
-            if outcome != 'Kotlin/JNI binding checks passed':
+            if (not nullable and outcome != 'Kotlin/JNI binding checks passed') or (nullable and 'Kotlin/JNI binding checks passed' not in outcome.splitlines()):
                 raise ValueError(f'unexpected binding result for {folder.name}: {outcome!r}')
             result = {'host_jni': outcome, 'android': android}
+            if nullable:
+                result['host_warning_fingerprint'] = self.nullable_warnings(outcome)
             if self.robolectric_jars:
                 result['robolectric'] = self.run_robolectric(
                     classes, f'-Doracle.host.library={library}', ['BindingRobolectricTest'], 1)
+                if nullable:
+                    result['robolectric_warning_fingerprint'] = self.nullable_warnings(result['robolectric'])
             results[label] = result
+        if nullable:
+            compare('nullable host warning fingerprints', results['jvm']['host_warning_fingerprint'], results['native']['host_warning_fingerprint'])
+            if self.robolectric_jars:
+                compare('nullable Robolectric warning fingerprints', results['jvm']['robolectric_warning_fingerprint'], results['native']['robolectric_warning_fingerprint'])
         if self.robolectric_jars:
             print(f'{folder.name}: offline Robolectric passes against both generators', flush=True)
         return {'robolectric_runner': file_hashes(robolectric_sources, folder), **results}
+
+    def nullable_warnings(self, output):
+        # CheckJNI's upstream boxed-scalar exception-check limitation is expected,
+        # but every warning must identify its primitive call and generated entry point.
+        warning = re.compile(r'WARNING in native method: JNI call made without checking exceptions when required to from (Call(?:Byte|Short|Int|Long|Boolean|Float|Double)MethodV)\n\s+at com\.example\.probe\.NullableProbe\.(\w+)\(Native Method\)')
+        matches = warning.findall(output)
+        if output.count('WARNING') != len(matches) or re.search(r'FATAL ERROR|JNI DETECTED ERROR|Exception in thread', output):
+            raise ValueError(f'unexpected JNI diagnostic: {output}')
+        allowed = {'byteValue': 'Byte', 'ubyteValue': 'Short', 'shortValue': 'Short',
+                   'ushortValue': 'Int', 'intValue': 'Int', 'uintValue': 'Long',
+                   'longValue': 'Long', 'ulongValue': 'Long', 'boolValue': 'Boolean',
+                   'floatValue': 'Float', 'doubleValue': 'Double', 'pick': 'Int',
+                   'pair': None, 'observe': 'Int'}
+        counts = {}
+        for kind, method in matches:
+            if method not in allowed or (allowed[method] and kind != f'Call{allowed[method]}MethodV') or (method == 'pair' and kind not in ('CallIntMethodV', 'CallDoubleMethodV')):
+                raise ValueError(f'unexpected CheckJNI warning {kind} in {method}')
+            key = f'{kind} {method}'
+            counts[key] = counts.get(key, 0) + 1
+        expected_keys = {'CallByteMethodV byteValue', 'CallShortMethodV ubyteValue',
+                         'CallShortMethodV shortValue', 'CallIntMethodV ushortValue',
+                         'CallIntMethodV intValue', 'CallLongMethodV uintValue',
+                         'CallLongMethodV longValue', 'CallLongMethodV ulongValue',
+                         'CallBooleanMethodV boolValue', 'CallFloatMethodV floatValue',
+                         'CallDoubleMethodV doubleValue', 'CallIntMethodV pick',
+                         'CallIntMethodV pair', 'CallDoubleMethodV pair', 'CallIntMethodV observe'}
+        if set(counts) != expected_keys or any(count < 1 or count > 20 for count in counts.values()):
+            raise ValueError(f'unexpected nullable CheckJNI fingerprint: {counts}')
+        return counts
+
+    def nullable_methods(self):
+        folder = self.work / 'nullable-methods'
+        folder.mkdir()
+        source = HERE / 'NullableProbe.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('nullable flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+        variants = {}
+        for name, value, options in (
+            ('nullability', original.replace('byteValue(input: Byte?): Byte?', 'byteValue(input: Byte): Byte?'), DEFAULT_OPTIONS),
+            ('type', original.replace('byteValue(input: Byte?): Byte?', 'byteValue(input: Short?): Byte?'), DEFAULT_OPTIONS),
+            ('declaration', original.replace('byteValue(input:', 'renamedByte(input:'), DEFAULT_OPTIONS),
+            ('parameter', original.replace('@param[input] The optional value.', '@param[value] The optional value.').replace('byteValue(input:', 'byteValue(value:'), DEFAULT_OPTIONS),
+            ('alias', original.replace('static fun byteValue', '@Kotlin("renamedByte") static fun byteValue'), DEFAULT_OPTIONS),
+            ('quoted', original.replace('package probe', 'package `probe`').replace('class NullableProbe', 'class `NullableProbe`'), DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS), ('rules', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_text(value, encoding='utf-8')
+            rules = None
+            if name == 'rules':
+                rules = case / 'rules.properties'
+                rules.write_text('parameter.prefix=next\nmethod.prefix=call\n', encoding='ascii')
+            outputs, _, _ = self.compare_generation(case, [lime], options, rules)
+            if name == 'quoted':
+                compare('nullable ordinary quoted spelling', files, outputs)
+            elif name != 'custom' and outputs['MAIN'] == files['MAIN']:
+                raise ValueError(f'nullable {name} did not change MAIN')
+            if name != 'custom':
+                compare(f'nullable {name} unchanged COMMON', files['COMMON'], outputs['COMMON'])
+            if name in ('alias', 'rules'):
+                for kind in ('MAIN', 'COMMON'):
+                    compare(f'nullable {name} C++', {p: v for p, v in files[kind].items() if p.startswith('cpp/')},
+                            {p: v for p, v in outputs[kind].items() if p.startswith('cpp/')})
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+        prefix = 'Java_com_example_probe_NullableProbe_'
+        exports = {prefix + item for item in ('pick__', 'pick__I', 'pick__Ljava_lang_Integer_2', 'pair', 'byteValue', 'blobValue', 'ordered')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'NullableProbeConsumer.kt', HERE / 'nullable_probe.cpp', exports, nullable=True)
+        for label in ('jvm', 'native'):
+            descriptors = self.run(self.javap, '-classpath', folder / f'{label}-build/classes', '-s', 'com.example.probe.NullableProbe')
+            for signature in ('()I', '(I)I', '(Ljava/lang/Integer;)Ljava/lang/Integer;', '(Ljava/lang/Integer;Ljava/lang/Double;)Ljava/lang/Double;', '(Ljava/lang/String;I[BI)I', '([B)[B'):
+                if f'descriptor: {signature}\n' not in descriptors:
+                    raise ValueError(f'missing nullable descriptor {signature}')
+            runtime[label]['javap'] = descriptors
+        return {'outputs': files, 'variants': variants, **runtime}
+
+    def nullable_reference_collisions(self):
+        folder = self.work / 'nullable-reference-collisions'
+        folder.mkdir()
+        outcomes = {}
+        for name, first, second in (('short', 'UByte?', 'Short?'), ('int', 'UShort?', 'Int?'),
+                                    ('long', 'UInt?', 'ULong?'), ('string', 'String', 'String?'),
+                                    ('blob', 'Blob', 'Blob?')):
+            case = folder / name
+            case.mkdir()
+            source = case / 'Collision.lime'
+            source.write_text(f'package sample.rejected\nclass Collision {{\n'
+                              f'    static fun test(value: {first}): Int\n'
+                              f'    static fun test(value: {second}): Int\n}}\n', encoding='utf-8')
+            main, common = case / 'main', case / 'common'
+            self.reference([source], main, common, DEFAULT_OPTIONS)
+            kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
+            diagnostic = self.compile_kotlin(case / 'classes', kotlin, failure='conflicting overloads|platform declaration clash').strip()
+            jni = (main / 'android-kotlin/jni/com_example_sample_rejected_Collision.cpp').read_text(encoding='utf-8')
+            symbols = re.findall(r'Java_com_example_sample_rejected_Collision_test__\w*', jni)
+            if len(symbols) != 2 or symbols[0] != symbols[1]:
+                raise ValueError(f'expected duplicate JNI symbols for {name}: {symbols}')
+            outcomes[name] = {'input_sha256': digest(source.read_bytes()), 'diagnostic': diagnostic,
+                              'duplicate_jni_symbol': symbols[0], 'outputs': {'MAIN': manifest(main), 'COMMON': manifest(common)}}
+        return outcomes
 
     def widened_reference_collision(self):
         folder = self.work / 'widened-reference-collision'
@@ -1180,10 +1328,30 @@ class ShadowedProperty {
             (directory / 'sentinel').write_text('preserve this output\n', encoding='utf-8')
         expected = manifest(main)
         cases = {
-            'nullable scalar': ('class Rejected { static fun test(value: Int?): Int }', 'nullable|scalar|type'),
+            'nullable Void result': ('class Rejected { static fun test(): Void? }', 'void|nullable|type'),
+            'nullable constant': ('class Rejected {\nconst value: Int? = 1\n}', 'constant|nullable|type'),
+            'nullable named type': ('class Other {}\nclass Rejected { static fun test(value: Other?): Int }', 'class|type|nullable'),
+            'nullable collection': ('class Rejected { static fun test(value: List<Int>?): Int }', 'type|nullable'),
+            'nullable Date': ('class Rejected { static fun test(value: Date?): Int }', 'type|nullable'),
+            'nullable Duration': ('class Rejected { static fun test(value: Duration?): Int }', 'type|nullable'),
+            'nullable Locale': ('class Rejected { static fun test(value: Locale?): Int }', 'type|nullable'),
+            'nullable alias': ('typealias Alias = Int\nclass Rejected { static fun test(value: Alias?): Int }', 'type|alias|nullable|class'),
+            'nullable default': ('class Rejected { static fun test(value: Int? = null): Int }', 'default|type|nullable|expected'),
+            'nullable annotation': ('class Rejected { static fun test(value: @Cpp(Type="void*") Int?): Int }', 'annotat|type'),
+            'nullable widened Short': ('class Rejected { static fun test(v: UByte?): Int static fun test(v: Short?): Int }', 'colli|overload'),
+            'nullable widened Int': ('class Rejected { static fun test(v: UShort?): Int static fun test(v: Int?): Int }', 'colli|overload'),
+            'nullable widened signed Long': ('class Rejected { static fun test(v: UInt?): Int static fun test(v: Long?): Int }', 'colli|overload'),
+            'nullable widened Long pair': ('class Rejected { static fun test(v: Long?): Int static fun test(v: ULong?): Int }', 'colli|overload'),
+            'nullable return-only overload': ('class Rejected { static fun test(v: Int?): Int static fun test(v: Int?): Long? }', 'colli|overload|duplicate'),
+            'nullable widened Long': ('class Rejected { static fun test(v: UInt?): Int static fun test(v: ULong?): Int }', 'colli|overload'),
+            'String nullability collision': ('class Rejected { static fun test(v: String): Int static fun test(v: String?): Int }', 'colli|overload'),
+            'Blob nullability collision': ('class Rejected { static fun test(v: Blob): Int static fun test(v: Blob?): Int }', 'colli|overload'),
+            'object parameter': ('class Rejected { static fun test(object: Int, v: Int?): Int }', 'keyword|identif|reserved|name'),
+            'aliased object parameter': ('class Rejected { static fun test(@Kotlin("object") v: Int?): Int }', 'keyword|identif|reserved|name'),
+            'nullable jstring shadow': ('class Rejected { static fun test(string: Int, v: String?): Int }', 'jstring|shadow'),
+            'nullable jbyteArray shadow': ('class Rejected { static fun test(byte_array: Int, v: Blob?): Int }', 'jbyteArray|shadow'),
+            'nullable ByteArray shadow': ('class ByteArray {}\nclass Rejected { static fun test(): Blob? }', 'ByteArray.*shadow'),
             'Date method type': ('class Rejected { static fun test(value: Date): Int }', 'scalar|type'),
-            'nullable Blob parameter': ('class Rejected { static fun test(value: Blob?): Int }', 'scalar|type|nullable'),
-            'nullable Blob result': ('class Rejected { static fun test(): Blob? }', 'scalar|type|nullable'),
             'Blob property': ('class Rejected {\nstatic property value: Blob\n}', 'property|scalar|type'),
             'Blob constant': ('class Rejected {\nconst value: Blob = []\n}', 'constant|type'),
             'Blob collection': ('class Rejected { static fun test(value: List<Blob>): Int }', 'scalar|type'),
@@ -1196,8 +1364,6 @@ class ShadowedProperty {
             'byte hides later JNI parameter type': ('class Rejected { static fun test(byte: Int, data: Byte): Blob }', 'jbyte typedef'),
             'aliased boolean hides later JNI parameter type': ('class Rejected { static fun test(@Kotlin("boolean") first: Int, data: Boolean): Blob }', 'jboolean typedef'),
             'ByteArray shadows Kotlin Blob type': ('class ByteArray {}\nclass Rejected { static fun test(): Blob }', 'ByteArray.*shadow'),
-            'nullable String parameter': ('class Rejected { static fun test(value: String?): Int }', 'scalar|type|nullable'),
-            'nullable String result': ('class Rejected { static fun test(): String? }', 'scalar|type|nullable'),
             'String property': ('class Rejected {\nstatic property value: String\n}', 'property|scalar|type'),
             'String collection': ('class Rejected { static fun test(value: List<String>): Int }', 'scalar|type'),
             'String through type alias': ('typealias Text = String\nclass Rejected { static fun test(value: Text): Int }', 'scalar|type|class|typealias'),
@@ -1359,13 +1525,14 @@ class ShadowedProperty {
         compare('class and package collision COMMON unchanged', expected, manifest(common))
         blob_class = folder / 'BlobUse.lime'
         source.write_text('package sample.re_jected\n@Kotlin("ByteArray") class CustomBytes {}\n', encoding='utf-8')
-        blob_class.write_text('package sample.rejected\nclass BlobUse { static fun test(input: Blob): Int }\n',
-                              encoding='utf-8')
-        name = 'aliased ByteArray shadows Blob across normalized package inputs'
-        outcome = self.native([accepted, source, blob_class], main, common, failure='ByteArray.*shadow')
-        outcomes[name] = {'inputs': file_hashes([source, blob_class], folder), 'diagnostic': outcome.strip()}
-        compare(f'{name} MAIN unchanged', expected, manifest(main))
-        compare(f'{name} COMMON unchanged', expected, manifest(common))
+        for blob_type in ('Blob', 'Blob?'):
+            blob_class.write_text(f'package sample.rejected\nclass BlobUse {{ static fun test(input: {blob_type}): Int }}\n',
+                                  encoding='utf-8')
+            name = f'aliased ByteArray shadows {blob_type} across normalized package inputs'
+            outcome = self.native([accepted, source, blob_class], main, common, failure='ByteArray.*shadow')
+            outcomes[name] = {'inputs': file_hashes([source, blob_class], folder), 'diagnostic': outcome.strip()}
+            compare(f'{name} MAIN unchanged', expected, manifest(main))
+            compare(f'{name} COMMON unchanged', expected, manifest(common))
         control = folder / 'RuleControl.lime'
         control.write_text('package sample.control\nclass RuleControl { static fun enabled(): Boolean }\n',
                            encoding='utf-8')
@@ -1391,6 +1558,12 @@ class ShadowedProperty {
             ('rule collides with widened explicit overload', 'method=lower_snake_case\n',
              'class Rejected {\n@Kotlin("do_read") static fun test(value: UByte): Int\nstatic fun doRead(value: Short): Int\n}',
              'signature|overload|colli'),
+            ('rule produces object keyword', 'parameter.prefix=object\n',
+             'class Rejected { static fun test(_: Int, v: Int?): Int }', 'keyword|identif|reserved|name'),
+            ('rule produces nullable jstring typedef shadow', 'parameter.prefix=string\n',
+             'class Rejected { static fun test(_: Int, text: String?): String? }', 'jstring|shadow'),
+            ('rule produces nullable jbyteArray typedef shadow', 'parameter.prefix=byte\n',
+             'class Rejected { static fun test(array: Int, data: Blob?): Blob? }', 'jbyteArray|shadow'),
             ('rule produces jstring typedef shadow', 'parameter.prefix=string\n',
              'class Rejected { static fun test(_: Int, text: String): String }', 'jstring|shadow'),
             ('rule produces jbyteArray typedef shadow', 'parameter.prefix=byte\n',
@@ -1492,6 +1665,7 @@ def main(args, work):
                                         'InlineDocs.lime', 'InlineDocsConsumer.kt', 'inline_docs.cpp',
                                         'StringProbe.lime', 'StringProbeConsumer.kt', 'string_probe.cpp',
                                         'BlobProbe.lime', 'BlobProbeConsumer.kt', 'blob_probe.cpp',
+                                        'NullableProbe.lime', 'NullableProbeConsumer.kt', 'nullable_probe.cpp',
                                         'robolectric-classpath.init.gradle')], HERE),
         'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
         'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
@@ -1516,6 +1690,7 @@ def main(args, work):
         'inline_documentation': oracle.inline_documentation(),
         'string_methods': oracle.string_methods(),
         'blob_methods': oracle.blob_methods(),
+        'nullable_methods': oracle.nullable_methods(),
         'static_functional': oracle.static_functional(),
         'static_members': oracle.static_members(),
         'explicit_kotlin_names': oracle.explicit_names(),
@@ -1523,6 +1698,7 @@ def main(args, work):
         'quoted_identifiers': oracle.quoted_names(),
         'static_member_reference_failures': oracle.static_member_reference_failures(),
         'widened_reference_collision': oracle.widened_reference_collision(),
+        'nullable_reference_collisions': oracle.nullable_reference_collisions(),
         'negative': oracle.negatives(original),
         'commands': oracle.commands,
     }

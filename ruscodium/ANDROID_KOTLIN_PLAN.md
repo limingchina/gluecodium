@@ -891,9 +891,10 @@ locals and typed non-null values. Preserve collision rejection after unsigned
 widening, including `UByte?` versus `Short?`, `UShort?` versus `Int?` and the
 nullable Long group. Reject return-only differences and reference-nullability
 overloads such as `String` versus `String?` or `Blob` versus `Blob?`, whose
-JVM descriptors are identical. The unchanged JVM generator emits duplicate JNI
-symbols for these cases and the Kotlin compiler confirms the clashes. Keep
-the existing effective-name, C++, JNI symbol and output-path guards.
+JVM descriptors are identical. For the widened nullable and reference
+nullability cases, the unchanged JVM generator emits duplicate JNI symbols
+and the Kotlin compiler confirms the clashes. Keep the existing
+effective-name, C++, JNI symbol and output-path guards.
 
 Keep the existing ordered JNI typedef check using each parameter's actual
 nullable JNI type. Live JVM output with an earlier effective Kotlin name
@@ -935,9 +936,9 @@ Call<Type>MethodV`. The result assertions still pass. Isolated null-only
 scalar calls and nullable String/Blob calls produced no such warnings.
 Preserve and document this runtime behavior while porting the unchanged
 templates. Capture full runtime logs and derive a bounded warning fingerprint
-from clean live reference runs, including the warning kind and responsible
-generated method. Compare native runs against that baseline and fail for
-unexpected warnings, fatal JNI diagnostics, failed assertions or nonzero
+from clean live reference runs, including the warning kind, responsible
+generated method and occurrence count. Compare native runs against that
+baseline and fail for unexpected warnings, fatal JNI diagnostics, failed assertions or nonzero
 exits. Do not suppress `-Xcheck:jni`, alter the runtime or describe this
 slice as warning-free JNI. Source provenance and both generators' logs must
 make the limitation reviewable. The relevant runtime paths are in
@@ -1005,9 +1006,9 @@ separate. This increment provides no new device-execution evidence.
 Add mixed-input no-write failures for nullable properties/constants,
 `Void?`, nullable aliases/named types/collections and Date/Duration/Locale,
 unsupported annotations/defaults, widened or reference-nullability
-collisions, rejected `object` names, ordered JNI typedef shadowing and nullable ByteArray package
-shadowing. Retain every earlier negative except the exact nullable method
-types admitted here. Pass formatting, offline all-target Clippy,
+collisions, rejected `object` names, ordered JNI typedef shadowing and
+nullable ByteArray package shadowing. Retain every earlier negative except
+the exact nullable method types admitted here. Pass formatting, offline all-target Clippy,
 Rust/Python tests, release build, live template identity and retained C++
 comparison gates. Obtain independent Sol 6.1 xhigh review, resolve material
 findings and record fresh A3c provenance and evidence before updating tested

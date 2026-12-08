@@ -14,7 +14,12 @@ The documentation cases compare plain class, method, parameter and return
 descriptions with changes to the prose and line endings. The static functional
 case generates five upstream integer, Boolean, floating-point, String and Blob
 inputs together and links them with the associated handwritten C++. It runs
-45 selected upstream tests with each generator. The temporary String test
+47 selected upstream tests with each generator. The two additional tests retain the
+original `BlobNulls` declarations, definitions, imports, bodies and assertions
+from temporary `Blobs.lime`, `Blobs.cpp` and `BlobsTest.kt` projections. The
+projections remove unrelated ArraysByteBuffer and BlobDefaults declarations and
+their deferred struct, collection, exception and instance dependencies. The
+original `NullableTest.kt` depends on instance and struct APIs and is deferred. The temporary String test
 source contains the four in-scope bodies. `stringRef()` depends on the deferred
 `CppRefReturnType` model. The temporary Blob LIME, C++ and Kotlin test sources
 omit `StructWithBlob`, `reverseBlobInStruct` and its two tests. For host JUnit,
@@ -28,6 +33,24 @@ The Blob probe checks all byte patterns, large and empty arrays, native storage
 retention, copy isolation and mixed overloads. It checks `[B` descriptors with
 `javap`, verifies both naming guards against live upstream output and compares
 eight output trees, including a separate-package `ByteArray` class.
+The nullable probe compares fresh complete JVM and native output for all 13
+previously supported value types, including custom packages, quoted names,
+explicit aliases, naming rules, documentation and independent input mutations.
+Its Kotlin/C++ consumer tests null and present optionals, zero and boundaries,
+unsigned widening, floating-point special values, nullable String modified
+UTF-8, Blob copying and null/empty storage, overload dispatch and Void side
+effects. It verifies JVM descriptors and Android JNI exports. Live reference
+collisions are compiled and checked for duplicate JNI symbols. Generation also
+runs in an empty PATH, and rejected nullable inputs must leave both outputs
+unchanged.
+
+OpenJDK CheckJNI reports a known upstream warning for present boxed scalar
+arguments: `Call<Type>MethodV` is followed by JNI work without an intervening
+exception check. The harness keeps full JVM and native host and Robolectric
+logs and requires an exact fingerprint of warning kind, generated method and
+occurrence count. Null-only scalar and nullable String/Blob conversions do not
+cause that warning. This is an upstream runtime limitation, and the oracle does
+not claim warning-free JNI or device execution.
 The static member case compares mutable and read-only properties plus scalar
 constants and exercises the emitted JNI accessors and Kotlin fields. It includes
 separate property-only and constant-only classes, custom options, and input
@@ -80,9 +103,9 @@ Hamcrest from the same directory by default. Supply standalone jars with
 `--junit-jar` and `--hamcrest-jar` when needed.
 
 After running the upstream Robolectric suite once, use its cached dependencies
-to run the 45 selected upstream tests and the static-member, property-documentation,
+to run the 47 selected upstream tests and the static-member, property-documentation,
 platform-documentation, inline-documentation, String, Blob, explicit-name,
-configured naming-rule, and quoted-name consumers under Robolectric.
+configured naming-rule, quoted-name, and nullable consumers under Robolectric.
 The oracle compiles the selected tests and application with a temporary
 `BuildConfig` pointing at each host library. From the repository root, set
 `FUNCTIONAL_MAVEN_LOCAL` to the Maven local repository used for the upstream
