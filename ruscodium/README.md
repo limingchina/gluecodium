@@ -83,8 +83,8 @@ Mustache templates and runs without a JVM or the Android SDK.
 
 The command supports top-level final classes with static functions over
 primitive scalars, `String` and `Blob`, including nullable parameters and
-results and non-null `Void` returns. Properties and constants accept the
-scalar types described below.
+results and non-null `Void` returns. Static properties accept the same value
+types, including nullable values. Constants accept non-null primitive scalars.
 Strings use `std::string` carrying JNI modified UTF-8 bytes. `Blob` maps to
 Kotlin `ByteArray` and C++ `std::shared_ptr<std::vector<uint8_t>>`. The JNI
 converters copy the bytes in both directions. An absent optional String or
@@ -120,7 +120,7 @@ prose by target. Each inline section uses distinct labels and fits on one
 line. Supported labels are `Cpp`, `Kotlin`, `Java`, `Swift` and `Dart`.
 Each generated target includes untagged prose and sections carrying its label.
 
-Static scalar properties generate explicit Kotlin accessor functions. For
+Static properties generate explicit Kotlin accessor functions. For
 example, `static property count: UInt` generates `getCount(): Long` and
 `setCount(value: Long)`. Use `{ get }` for a read-only property. The generator
 accepts public, uncached properties and plain prose on properties and their

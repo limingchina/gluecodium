@@ -297,7 +297,8 @@ fn name(s: &str, upper: bool) -> Result<String, String> {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TypePosition {
-    ScalarValue,
+    Constant,
+    Property,
     MethodParameter,
     MethodReturn,
 }
@@ -306,12 +307,12 @@ fn validate_type(t: &TypeRef, position: TypePosition) -> Result<(), String> {
     let supported = match t.name.as_str() {
         "Byte" | "UByte" | "Short" | "UShort" | "Int" | "UInt" | "Long" | "ULong" | "Boolean"
         | "Float" | "Double" => true,
-        "String" | "Blob" => position != TypePosition::ScalarValue,
+        "String" | "Blob" => position != TypePosition::Constant,
         "Void" => position == TypePosition::MethodReturn,
         _ => false,
     };
     if !t.builtin
-        || (t.nullable && (position == TypePosition::ScalarValue || t.name == "Void"))
+        || (t.nullable && (position == TypePosition::Constant || t.name == "Void"))
         || !t.args.is_empty()
         || !t.annotations.is_empty()
         || !t.docs.is_empty()
@@ -430,7 +431,7 @@ fn constant_name(s: &str) -> Result<String, String> {
 }
 fn constant_literal(d: &Decl) -> Result<(), String> {
     let t = d.ty.as_ref().ok_or("missing constant type")?;
-    validate_type(t, TypePosition::ScalarValue)?;
+    validate_type(t, TypePosition::Constant)?;
     let l = d.literal.as_ref().ok_or("missing constant literal")?;
     if !l.children.is_empty() || l.name.is_some() {
         return Err("unsupported constant literal".into());
@@ -816,13 +817,13 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
             constant_packages.insert(package);
         }
         if file.declarations.iter().any(|class| {
-            class.children.iter().any(|method| {
-                method.kind == "fun"
-                    && (method
+            class.children.iter().any(|member| {
+                (member.kind == "fun" || member.kind == "property")
+                    && (member
                         .ty
                         .as_ref()
                         .is_some_and(|t| t.builtin && t.name == "Blob")
-                        || method
+                        || member
                             .params
                             .iter()
                             .any(|p| p.ty.as_ref().is_some_and(|t| t.builtin && t.name == "Blob")))
@@ -954,7 +955,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             return Err("only static properties are supported".into());
                         }
                         let t = member.ty.as_ref().ok_or("missing property type")?;
-                        validate_type(t, TypePosition::ScalarValue)?;
+                        validate_type(t, TypePosition::Property)?;
                         if !identifier(&member.name) {
                             return Err("unsupported property name".into());
                         }

@@ -304,7 +304,6 @@ fn string_methods_render_reference_conversion_and_ordered_overload_descriptors()
 #[test]
 fn string_scope_and_ordered_jni_typedef_shadow_are_checked_with_effective_names() {
     for source in [
-        "class Service { static property text: String\n }",
         "class Service { const text: String = \"abc\"\n }",
         "class Service { static fun f(string: Int, value: String) }",
         r#"class Service { static fun f(@Kotlin("string") value: Int, text: String) }"#,
@@ -394,7 +393,6 @@ fn blob_methods_render_reference_conversion_and_ordered_descriptors() {
 #[test]
 fn blob_scope_and_ordered_typedef_shadow_are_checked() {
     for source in [
-        "class Service { static property value: Blob\n }",
         "class Service { const value: Blob = {}\n }",
         "class Service { static fun f(byte_array: Int, value: Blob) }",
         r#"class Service { static fun f(@Kotlin("byteArray") first: Int, value: Blob) }"#,
@@ -596,7 +594,6 @@ fn nullable_overloads_use_ordered_descriptors_and_cpp_nullability() {
 #[test]
 fn nullable_scope_and_actual_ordered_jni_typedef_guards() {
     for source in [
-        "class Service { static property value: Int?\n }",
         "class Service { const value: Int? = 1\n }",
         "class Service { static fun f(): Void? }",
         "class Other {}\nclass Service { static fun f(value: Other?) }",
@@ -623,4 +620,150 @@ fn nullable_scope_and_actual_ordered_jni_typedef_guards() {
     ] {
         validate(&model(source), &Options::default()).unwrap_or_else(|e| panic!("{source}: {e}"));
     }
+}
+
+#[test]
+fn static_properties_render_all_supported_value_types() {
+    let types = [
+        ("Byte", "Byte", "jbyte"),
+        ("UByte", "Short", "jshort"),
+        ("Short", "Short", "jshort"),
+        ("UShort", "Int", "jint"),
+        ("Int", "Int", "jint"),
+        ("UInt", "Long", "jlong"),
+        ("Long", "Long", "jlong"),
+        ("ULong", "Long", "jlong"),
+        ("Boolean", "Boolean", "jboolean"),
+        ("Float", "Float", "jfloat"),
+        ("Double", "Double", "jdouble"),
+        ("String", "String", "jstring"),
+        ("Blob", "ByteArray", "jbyteArray"),
+    ];
+    let mut source = String::from("class Service {\n");
+    for (index, (lime, _, _)) in types.iter().enumerate() {
+        for (suffix, nullable) in [("", ""), ("Optional", "?")] {
+            source.push_str(&format!("static property mutable{index}{suffix}: {lime}{nullable}\nstatic property fixed{index}{suffix}: {lime}{nullable} {{ get }}\n"));
+        }
+    }
+    source.push('}');
+    let files = generate(
+        &model(&source),
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let find = |suffix: &str| {
+        &files
+            .iter()
+            .find(|f| f.path.to_string_lossy().ends_with(suffix))
+            .unwrap()
+            .contents
+    };
+    let kotlin = find("Service.kt");
+    let jni = find("com_example_sample_Service.cpp");
+    for (index, (lime, kt, jni_type)) in types.iter().enumerate() {
+        for (suffix, nullable) in [("", ""), ("Optional", "?")] {
+            let getter = if *lime == "Boolean" { "is" } else { "get" };
+            let jni_type = if nullable.is_empty() || *lime == "String" || *lime == "Blob" {
+                *jni_type
+            } else {
+                "jobject"
+            };
+            for property in ["Mutable", "Fixed"] {
+                let name = format!("{property}{index}{suffix}");
+                assert!(
+                    kotlin.contains(&format!("fun {getter}{name}() : {kt}{nullable}")),
+                    "{kotlin}"
+                );
+                assert!(jni.contains(&format!("{jni_type}\nJava_com_example_sample_Service_{getter}{name}(JNIEnv* _jenv, jobject _jinstance)")), "{jni}");
+                if property == "Mutable" {
+                    assert!(
+                        kotlin.contains(&format!("fun set{name}(value: {kt}{nullable}) : Unit")),
+                        "{kotlin}"
+                    );
+                    assert!(jni.contains(&format!("Service_set{name}(JNIEnv* _jenv, jobject _jinstance, {jni_type} jvalue)")), "{jni}");
+                } else {
+                    assert!(!kotlin.contains(&format!("fun set{name}(")), "{kotlin}");
+                    assert!(!jni.contains(&format!("Service_set{name}(")), "{jni}");
+                }
+            }
+        }
+    }
+    for expected in [
+        "::jni::TypeId<::optional< bool >>{}",
+        "::jni::TypeId<::std::string>{}",
+        "::jni::TypeId<::optional< ::std::string >>{}",
+        "::jni::TypeId<::std::shared_ptr< ::std::vector< uint8_t > >>{}",
+        "::jni::TypeId<::optional< ::std::shared_ptr< ::std::vector< uint8_t > > >>{}",
+        "return ::jni::convert_to_jni(_jenv, _result).release();",
+    ] {
+        assert!(jni.contains(expected), "missing {expected} in {jni}");
+    }
+}
+
+#[test]
+fn property_value_scope_and_collisions_remain_guarded() {
+    for ty in [
+        "Void",
+        "Void?",
+        "Date",
+        "Duration?",
+        "Locale",
+        "List<Int>",
+        "Other?",
+    ] {
+        let source = format!("class Other {{}}\nclass Service {{ static property value: {ty}\n}}");
+        assert!(
+            validate(&model(&source), &Options::default()).is_err(),
+            "accepted {source}"
+        );
+    }
+    for source in [
+        "class Service { const value: String = \"abc\"\n}",
+        "class Service { const value: Int? = 1\n}",
+        "class Service { static property ready: Boolean?\nstatic fun is_ready(value: Int) }",
+        "class Service { static property data: Blob?\nstatic fun get_data(value: Int) }",
+        "class Service { static property text: String?\nstatic property Text: Int\n}",
+    ] {
+        assert!(
+            validate(&model(source), &Options::default()).is_err(),
+            "accepted {source}"
+        );
+    }
+    let m = model("class Service { static property ready: Boolean?\n}");
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &options(&[("getter.prefix.boolean", "has")]),
+    )
+    .unwrap();
+    let kotlin = &files
+        .iter()
+        .find(|f| f.path.ends_with("Service.kt"))
+        .unwrap()
+        .contents;
+    assert!(kotlin.contains("fun hasReady() : Boolean?"), "{kotlin}");
+}
+
+#[test]
+fn blob_properties_guard_same_normalized_package_byte_array_shadow() {
+    for property in ["Blob", "Blob?"] {
+        for accessor in ["", " { get }"] {
+            let m = Model {
+                schema_version: 1,
+                files: vec![
+                    parse("class.lime", "package sample.foo_bar\n@Kotlin(\"ByteArray\") class Other {}", false).unwrap(),
+                    parse("property.lime", &format!("package sample.foobar\nclass Service {{ static property value: {property}{accessor}\n}}"), false).unwrap(),
+                ],
+            };
+            assert!(validate(&m, &Options::default())
+                .unwrap_err()
+                .contains("ByteArray"));
+        }
+    }
+    validate(
+        &model("class ByteArray {}\nclass Service { static property value: String?\n}"),
+        &Options::default(),
+    )
+    .unwrap();
 }
