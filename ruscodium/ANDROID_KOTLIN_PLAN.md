@@ -1017,6 +1017,94 @@ list before Terra 6.1 xhigh implementation. Commit implementation and
 verification separately, then update stacked PR #15 after the requested
 review. All committed changes and evidence remain under `ruscodium/`.
 
+### A3d: built-in static property conversions
+
+At the verified A3c baseline `ca7df55f8`, extend the existing public, uncached
+static properties to non-null String/Blob and nullable forms of all thirteen
+supported built-in value types. Cover default mutable accessors, explicit
+`{ get set }` and read-only `{ get }` properties, including property-only
+classes. Preserve earlier scalar properties, constants, static methods,
+effective Kotlin names, naming rules, quoted identifiers and admitted
+documentation. Keep constants restricted to their existing non-null scalar
+literal contract; nullable, String and Blob constants remain unsupported.
+Also retain guards for cached/instance/throwing accessors, property defaults,
+`Void`/`Void?`, aliases, named types, collections, Date/Duration/Locale and
+additional annotations. This is a bounded property increment, not full A3.
+
+The source paths are already shared: the native adapter builds a getter
+return and setter `value` parameter from the property's type reference;
+`KotlinStaticProperty` emits external accessor functions, and JNI's
+`jniPropertyHeader`/`jniPropertyImpl` use the same conversion bodies as
+methods. `NameRules.getGetterName` tests the underlying Boolean type even
+when nullable, so `Boolean?` retains the Boolean getter prefix. A live
+Gluecodium 14.3.0 planning probe generated mutable/read-only nullable
+properties for every supported type and compiled all emitted Kotlin with
+Kotlin 1.9.23. Host JNI and Android linking remain implementation gates.
+
+Separate property type admission from constant admission in
+`android_kotlin::validate_type`; do not broadly relax `ScalarValue` and
+thereby accept new constant forms. Reuse canonical nullability, the existing
+Kotlin/JNI descriptor derivation and C++ optional/type/include resolution.
+Preserve boxed nullable scalar `jobject`, String `jstring` and Blob
+`jbyteArray` mappings, unsigned widening and the original production Mustache
+templates without edits. Verify property-only conversion includes and the
+complete MAIN/COMMON runtime inventory. Add no alternate converter/runtime.
+
+Extend Blob package-use discovery beyond methods to property types, including
+nullable Blob and read-only/property-only classes. Apply the existing
+package-local `ByteArray` shadow guard across separate inputs, normalized
+packages, class aliases and naming rules. Retain accessor/method/constant
+name and JNI symbol collision guards, source-name disambiguation, output-path
+guards and effective setter-parameter safety under naming rules. The setter
+has one value parameter; keep the existing lexical JNI typedef rules rather
+than rejecting harmless same-parameter typedef names.
+
+Extend `tools/android-kotlin-oracle/check` and its existing shared generation,
+build and runtime helpers with one property probe and common Kotlin/C++
+consumer. Compare fresh independent JVM and native complete MAIN/COMMON trees
+and accompanying C++ for default/custom options, explicit accessor aliases,
+naming rules (including setter parameter names), quoted names and structured
+property documentation. Mutate property nullability, type, source/accessor
+name and read-only/mutable shape independently; check changed and unchanged
+trees. Inspect compiled getter/setter descriptors and Android JNI exports,
+including the absent setter on read-only properties. Retain the empty-PATH,
+different-working-directory native generation check and template identity.
+
+Exercise mutable storage through generated setters/getters and read-only
+native results for every added mapping. Cover absent/present scalar optionals,
+present zero/false, boundaries and unsigned widening/ULong bits, floating
+NaN/infinities/signed zero, repeated writes and reset to null. String checks
+retain null-versus-empty and modified UTF-8 behavior. Blob checks retain
+null-versus-empty engagement, present null native shared pointers, byte
+patterns, retained native storage and copy isolation after both setter input
+and getter output mutation. Include independently initialized native results
+so a shared conversion error cannot pass solely by round trip.
+
+Run both generators' complete Kotlin/JNI/C++ output through host JNI and
+offline Robolectric with `-Xcheck:jni`. Reuse A3c warning verification with an
+explicit property consumer fingerprint derived from clean reference runs:
+present boxed scalar setters may reach the same upstream unchecked-unboxing
+warning, while null-only and String/Blob paths must retain their observed
+behavior. Record full logs and compare warning kind, accessor and occurrence
+count; fail unexpected warnings/fatal diagnostics without suppressing checks
+or altering templates. Preserve the existing 47 upstream functional tests
+and all earlier consumers; no expansion of the instance-dependent nullable
+suite is claimed. Link all generated/runtime/native sources with undefined
+symbols forbidden using NDK r24 at API 24 for arm64-v8a and x86_64, and verify
+ELF architecture and accessor exports. Keep host execution, Android native
+links and device execution distinct.
+
+Replace only negative cases for the exact admitted property types. Require
+mixed-input no-write failures for retained constant/declaration/type guards,
+accessor collisions, invalid setter names and property-only Blob shadowing.
+Pass formatting, offline all-target Clippy, Rust/Python tests, release build,
+live template identity and retained C++ gates. Commit this Sol 6.1 max plan
+and unchecked checklist before Terra 6.1 xhigh implementation, obtain
+independent Sol 6.1 xhigh review, resolve material findings, and record fresh
+A3d evidence and tested capability documentation. Keep implementation and
+verification commits separate, update stacked PR #15 after review, and keep
+all committed changes under `ruscodium/`.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at

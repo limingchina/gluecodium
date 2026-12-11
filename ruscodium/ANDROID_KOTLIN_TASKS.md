@@ -518,6 +518,49 @@ Keep later-stage items open until their broader acceptance gates pass.
   A3c evidence and update tested capability documentation before committing
   verification and updating stacked PR #15.
 
+## A3d built-in static property conversions
+
+- [ ] Commit the Sol 6.1 max A3d plan and this unchecked list before Terra
+  6.1 xhigh implementation; preserve original production Mustache templates.
+- [ ] Admit non-null String/Blob and all thirteen nullable built-in property
+  types for default/explicit mutable and read-only static accessors, including
+  property-only classes. Separate property validation from unchanged non-null
+  scalar constant validation and retain all deferred declaration/type guards.
+- [ ] Reuse canonical accessor type references, existing nullable descriptors,
+  Boolean getter naming, JNI conversion bodies and C++ optional/includes.
+  Verify property-only converter includes and complete MAIN/COMMON inventory.
+- [ ] Extend Blob package discovery and ByteArray shadow guards to property
+  uses across separate inputs, normalized packages, aliases and naming rules.
+  Preserve accessor/method/constant/JNI collisions, source-name disambiguation,
+  output paths and effective setter-parameter safety.
+- [ ] Add a property probe through existing oracle helpers. Compare complete
+  live JVM/native Kotlin/JNI/C++ trees for default/custom options, accessor
+  aliases, naming rules/setter names, quoted identifiers and property docs.
+  Independently mutate nullability, type, source/accessor name and mutability;
+  inspect compiled descriptors, read-only setter absence and JNI exports.
+- [ ] Exercise mutable and independently initialized read-only native values
+  for every added type: null/present/zero/false, numeric boundaries, unsigned
+  widening/ULong bits, floating special values, repeated writes and null reset.
+  Retain String modified UTF-8/null-empty and Blob null-empty/shared-pointer,
+  byte-pattern, storage lifetime and setter/getter copy-isolation checks.
+- [ ] Compile all generated Kotlin/JNI/C++/runtime sources for both generators;
+  run host JNI and offline Robolectric with CheckJNI. Extend the existing
+  bounded warning verifier with a reference-derived property accessor/kind/count
+  fingerprint, retain full logs and reject unexpected diagnostics. Preserve
+  all 47 upstream functional tests and earlier consumers.
+- [ ] Link complete output using NDK r24/API 24 for arm64-v8a and x86_64 with
+  undefined symbols forbidden; verify ELF architectures/accessor exports and
+  label host, Android link and device-execution evidence separately.
+- [ ] Replace only newly admitted property negatives; verify mixed-input
+  no-write failures for retained constants, unsupported property shapes/types,
+  accessor collisions, setter names and property-only Blob package shadows.
+  Retain Java-free generation from another working directory with empty PATH.
+- [ ] Pass formatting, offline all-target Clippy, Rust/Python tests, release
+  build, live template identity and retained C++ comparisons. Complete Sol
+  6.1 xhigh independent review, resolve material findings, record fresh A3d
+  provenance/evidence and capability docs, and commit implementation and
+  verification separately before updating stacked PR #15.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with broader escaped identifiers, duplicate type disambiguation,
@@ -525,8 +568,8 @@ Keep later-stage items open until their broader acceptance gates pass.
   property documentation beyond A2g/A2h, and broader property and constant
   forms. Duplicate type disambiguation depends on named type-reference
   coverage in A3/A4.
-- [ ] Complete A3 beyond the planned A3c slice with nullable and String/Blob
-  properties/constants, broader nullable and String/Blob APIs, type aliases,
+- [ ] Complete A3 beyond the planned A3d slice with nullable and String/Blob
+  constants, broader nullable and String/Blob APIs, type aliases,
   enums, structs/defaults/field constructors, collections, Date/Duration/Locale
   and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
