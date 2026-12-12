@@ -597,18 +597,18 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A3g defaults, field constructors and immutable structs
 
-- [ ] Commit scope and acceptance checks before implementation.
-- [ ] Validate supported literal defaults and render the Kotlin spellings.
+- [x] Commit scope and acceptance checks before implementation.
+- [x] Validate supported literal defaults and render the Kotlin spellings.
   Keep alias expansion and nullable fields consistent with the C++ model.
-- [ ] Resolve explicit field lists and omitted defaults. Reject missing,
+- [x] Resolve explicit field lists and omitted defaults. Reject missing,
   repeated or unknown fields, erased overloads and invalid slot counts.
-- [ ] Generate mutable and immutable Kotlin constructors and field visibility.
+- [x] Generate mutable and immutable Kotlin constructors and field visibility.
   Preserve explicit all-fields order during JNI conversion to C++.
-- [ ] Cover overloads, fields, default values and immutable native round trips
+- [x] Cover overloads, fields, default values and immutable native round trips
   with JVM comparisons, host JNI, offline Robolectric and both Android links.
-- [ ] Check empty-PATH generation and rejected mixed inputs. Preserve both
+- [x] Check empty-PATH generation and rejected mixed inputs. Preserve both
   output trees on failure.
-- [ ] Complete independent review, regression suites, documentation, evidence
+- [x] Complete independent review, regression suites, documentation, evidence
   and the stacked PR update.
 
 ## Deferred Android/Kotlin parity
@@ -618,10 +618,11 @@ Keep later-stage items open until their broader acceptance gates pass.
   property documentation beyond A2g/A2h, and broader property and constant
   forms. Duplicate type disambiguation depends on named type-reference
   coverage in A3/A4.
-- [ ] Complete A3 beyond A3f with nullable, String/Blob and named constants,
+- [ ] Complete A3 beyond A3g with nullable, String/Blob and named constants,
   broader nullable and String/Blob APIs, alias chains, nullable alias targets,
-  aliases of named types, enum value aliases, explicit field defaults and
-  constructors, immutable structs, nested and struct-valued fields,
+  aliases of named types, enum value aliases, enum and Blob field defaults,
+  escaped String literals, positional defaults, custom native constructors,
+  nested and struct-valued fields,
   collections, Date/Duration/Locale and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
   wrapper-cache/no-cache ownership, equality and type repository behavior.
@@ -965,3 +966,23 @@ Keep later-stage items open until their broader acceptance gates pass.
   318 installed templates and 41 render fixtures passed. Both C++ paths
   matched 1,878 smoke and 1,160 functional files, with two expected strict
   validation failures.
+- A3g release verification on clean `3ff942b05` matched 6,785 files
+  across 102 live JVM comparisons. Nine constructor cases cover literal
+  defaults, nullable aliases, empty and reordered field lists, immutability,
+  renames, naming rules and custom options. The constructor model also
+  generated with an empty `PATH`. All 225 rejection cases preserved
+  both output trees.
+  [A3g release evidence](tools/android-kotlin-oracle/results/a3g-evidence.json)
+- Compiled Kotlin descriptors and JNI round trips verified mutable and
+  final fields, implicit and explicit all-fields constructors and the order
+  of same-typed arguments. The constructor consumer reproduced the upstream
+  boxed Long CheckJNI warning on both generators. Each generator passed
+  62 offline Robolectric tests including 47 selected upstream tests. Native
+  libraries linked for API 24 on `arm64-v8a` and `x86_64` with verified
+  exports. Device and emulator execution remain open.
+- Independent Sol 6.1 xhigh review verified five additional JVM comparisons
+  with Kotlin 1.9.23 and C++17 compilation, including floating-point limits
+  and reversed field order. The README example passed host JNI. Formatting,
+  all-target Clippy, 210 Rust tests, 53 Python tests, 318 installed templates
+  and 41 render fixtures passed. Both C++ paths matched 1,878 smoke and
+  1,160 functional files, with two expected strict validation failures.
