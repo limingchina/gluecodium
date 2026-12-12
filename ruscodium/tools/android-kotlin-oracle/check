@@ -1224,6 +1224,99 @@ class BindingRobolectricTest {
             runtime[label]['javap'] = descriptors
         return {'outputs': files, 'variants': variants, **runtime}
 
+    def reference_properties(self):
+        folder = self.work / 'reference-properties'
+        folder.mkdir()
+        source = HERE / 'PropertyProbe.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('reference properties flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+        variants = {}
+        for name, value, options in (
+            ('type', original.replace('byte_value: Byte?', 'byte_value: Short?'), DEFAULT_OPTIONS),
+            ('nullability', original.replace('static property optional_text: String?', 'static property optional_text: String'), DEFAULT_OPTIONS),
+            ('name', original.replace('byte_value: Byte?', 'renamed_byte: Byte?'), DEFAULT_OPTIONS),
+            ('readonly', original.replace('byte_value: Byte?', 'byte_value: Byte? { get }'), DEFAULT_OPTIONS),
+            ('alias', original.replace('readAlias', 'fetchAlias').replace('writeAlias', 'updateAlias'), DEFAULT_OPTIONS),
+            ('quoted', original.replace('package probe', 'package `probe`').replace('class PropertyProbe', 'class `PropertyProbe`'), DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS), ('rules', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_text(value, encoding='utf-8')
+            rules = None
+            if name == 'rules':
+                rules = case / 'rules.properties'
+                rules.write_text('getter.prefix=read\nsetter.prefix=write\nparameter.prefix=next\n', encoding='ascii')
+            outputs, _, _ = self.compare_generation(case, [lime], options, rules)
+            if name == 'quoted':
+                compare('reference properties ordinary quoted spelling', files, outputs)
+            elif name != 'custom' and outputs['MAIN'] == files['MAIN']:
+                raise ValueError(f'reference properties {name} did not change MAIN')
+            if name != 'custom':
+                compare(f'reference properties {name} unchanged COMMON', files['COMMON'], outputs['COMMON'])
+            if name in ('alias', 'rules'):
+                for kind in ('MAIN', 'COMMON'):
+                    compare(f'reference properties {name} C++',
+                            {p: v for p, v in files[kind].items() if p.startswith('cpp/')},
+                            {p: v for p, v in outputs[kind].items() if p.startswith('cpp/')})
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+        types = {'Byte': 'Byte', 'Ubyte': 'Short', 'Short': 'Short', 'Ushort': 'Integer',
+                 'Int': 'Integer', 'Uint': 'Long', 'Long': 'Long', 'Ulong': 'Long',
+                 'Bool': 'Boolean', 'Float': 'Float', 'Double': 'Double'}
+        prefix = 'Java_com_example_probe_PropertyProbe_'
+        names = set()
+        for name in types:
+            getter = 'is' if name == 'Bool' else 'get'
+            names.update((getter + name + 'Value', getter + 'Read' + name, 'set' + name + 'Value'))
+        for name in ('Text', 'OptionalText', 'Data', 'OptionalData'):
+            names.update(('get' + name, 'getRead' + name, 'set' + name))
+        names.update(('getTextBytes', 'readAlias', 'writeAlias', 'getFixedZero', 'getFixedUint',
+                      'isFixedFalse', 'getFixedFloat', 'getFixedDouble', 'getFixedText', 'getNativeNullBlob'))
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'PropertyProbeConsumer.kt',
+                                       HERE / 'property_probe.cpp', {prefix + name for name in names})
+        for label in ('jvm', 'native'):
+            if self.robolectric_jars and JNI_DIAGNOSTIC.search(runtime[label]['robolectric']):
+                raise ValueError(f'unexpected property Robolectric CheckJNI diagnostic: {runtime[label]["robolectric"]}')
+            runtime[label]['checkjni_warnings'] = 0
+            descriptors = self.run(self.javap, '-classpath', folder / f'{label}-build/classes', '-s',
+                                   'com.example.probe.PropertyProbe')
+            for name, boxed in types.items():
+                getter = 'is' if name == 'Bool' else 'get'
+                desc = f'Ljava/lang/{boxed};'
+                for method, signature in ((getter + name + 'Value', '()' + desc),
+                                          (getter + 'Read' + name, '()' + desc),
+                                          ('set' + name + 'Value', '(' + desc + ')V')):
+                    if not re.search(r'\b' + method + r'\([^\n]*\);\n\s+descriptor: ' + re.escape(signature) + r'\n', descriptors):
+                        raise ValueError(f'missing property descriptor {method} {signature}')
+                if 'setRead' + name + '(' in descriptors:
+                    raise ValueError(f'unexpected read-only property setter for {name}')
+            for method, signature in (('getText', '()Ljava/lang/String;'), ('setText', '(Ljava/lang/String;)V'),
+                                      ('getOptionalText', '()Ljava/lang/String;'), ('setOptionalText', '(Ljava/lang/String;)V'),
+                                      ('getData', '()[B'), ('setData', '([B)V'),
+                                      ('getOptionalData', '()[B'), ('setOptionalData', '([B)V'),
+                                      ('readAlias', '()Ljava/lang/Integer;'), ('writeAlias', '(Ljava/lang/Integer;)V'),
+                                      ('getFixedZero', '()Ljava/lang/Integer;'), ('getFixedUint', '()Ljava/lang/Long;'),
+                                      ('isFixedFalse', '()Ljava/lang/Boolean;'), ('getFixedFloat', '()Ljava/lang/Float;'),
+                                      ('getFixedDouble', '()Ljava/lang/Double;'), ('getFixedText', '()Ljava/lang/String;'),
+                                      ('getNativeNullBlob', '()[B')):
+                if not re.search(r'\b' + method + r'\([^\n]*\);\n\s+descriptor: ' + re.escape(signature) + r'\n', descriptors):
+                    raise ValueError(f'missing property descriptor {method} {signature}')
+            for name in ('Text', 'OptionalText', 'Data', 'OptionalData'):
+                if 'setRead' + name + '(' in descriptors:
+                    raise ValueError(f'unexpected read-only property setter for {name}')
+            for name in ('FixedZero', 'FixedUint', 'FixedFalse', 'FixedFloat', 'FixedDouble',
+                         'FixedText', 'NativeNullBlob'):
+                if 'set' + name + '(' in descriptors:
+                    raise ValueError(f'unexpected read-only property setter for {name}')
+            runtime[label]['javap'] = descriptors
+        print('reference properties: whole trees match, JNI runtime passes, and both Android links pass', flush=True)
+        return {'outputs': files, 'variants': variants, **runtime}
+
     def nullable_reference_collisions(self):
         folder = self.work / 'nullable-reference-collisions'
         folder.mkdir()
@@ -1355,7 +1448,6 @@ class ShadowedProperty {
             'nullable jbyteArray shadow': ('class Rejected { static fun test(byte_array: Int, v: Blob?): Int }', 'jbyteArray|shadow'),
             'nullable ByteArray shadow': ('class ByteArray {}\nclass Rejected { static fun test(): Blob? }', 'ByteArray.*shadow'),
             'Date method type': ('class Rejected { static fun test(value: Date): Int }', 'scalar|type'),
-            'Blob property': ('class Rejected {\nstatic property value: Blob\n}', 'property|scalar|type'),
             'Blob constant': ('class Rejected {\nconst value: Blob = []\n}', 'constant|type'),
             'Blob collection': ('class Rejected { static fun test(value: List<Blob>): Int }', 'scalar|type'),
             'Blob through type alias': ('typealias Data = Blob\nclass Rejected { static fun test(value: Data): Int }', 'scalar|type|class|typealias'),
@@ -1367,7 +1459,6 @@ class ShadowedProperty {
             'byte hides later JNI parameter type': ('class Rejected { static fun test(byte: Int, data: Byte): Blob }', 'jbyte typedef'),
             'aliased boolean hides later JNI parameter type': ('class Rejected { static fun test(@Kotlin("boolean") first: Int, data: Boolean): Blob }', 'jboolean typedef'),
             'ByteArray shadows Kotlin Blob type': ('class ByteArray {}\nclass Rejected { static fun test(): Blob }', 'ByteArray.*shadow'),
-            'String property': ('class Rejected {\nstatic property value: String\n}', 'property|scalar|type'),
             'String collection': ('class Rejected { static fun test(value: List<String>): Int }', 'scalar|type'),
             'String through type alias': ('typealias Text = String\nclass Rejected { static fun test(value: Text): Int }', 'scalar|type|class|typealias'),
             'String external C++ type': ('class Rejected { static fun test(value: @Cpp(Type="char*") String): Int }', 'scalar|type|annotation'),
@@ -1377,7 +1468,11 @@ class ShadowedProperty {
             'aliased string hides later JNI parameter type': ('class Rejected { static fun test(@Kotlin("string") value: String, text: String): String }', 'jstring|shadow'),
             'instance method': ('class Rejected { fun test(): Int }', 'static|method|function'),
             'instance property': ('class Rejected {\nproperty value: Int\n}', 'static|property'),
-            'nullable property': ('class Rejected {\nstatic property value: Int?\n}', 'property|type|nullable'),
+            'nullable named property': ('class Other {}\nclass Rejected {\nstatic property value: Other?\n}', 'property|type|class'),
+            'nullable collection property': ('class Rejected {\nstatic property value: List<Int>?\n}', 'property|type'),
+            'nullable Date property': ('class Rejected {\nstatic property value: Date?\n}', 'property|type'),
+            'nullable property alias': ('typealias Alias = Int\nclass Rejected {\nstatic property value: Alias?\n}', 'property|type|alias|class'),
+            'Blob property ByteArray shadow': ('class ByteArray {}\nclass Rejected {\nstatic property value: Blob?\n}', 'ByteArray.*shadow'),
             'cached property': ('class Rejected {\n@Cached static property value: Int { get }\n}', 'annotation|cached|property'),
             'void property': ('class Rejected {\nstatic property value: Void\n}', 'property|type|void'),
             'normalized accessor collision': ('class Rejected {\nstatic property some_value: Int\nstatic property someValue: Int\n}', 'accessor|colli'),
@@ -1669,6 +1764,7 @@ def main(args, work):
                                         'StringProbe.lime', 'StringProbeConsumer.kt', 'string_probe.cpp',
                                         'BlobProbe.lime', 'BlobProbeConsumer.kt', 'blob_probe.cpp',
                                         'NullableProbe.lime', 'NullableProbeConsumer.kt', 'nullable_probe.cpp',
+                                        'PropertyProbe.lime', 'PropertyProbeConsumer.kt', 'property_probe.cpp',
                                         'robolectric-classpath.init.gradle')], HERE),
         'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
         'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
@@ -1694,6 +1790,7 @@ def main(args, work):
         'string_methods': oracle.string_methods(),
         'blob_methods': oracle.blob_methods(),
         'nullable_methods': oracle.nullable_methods(),
+        'reference_properties': oracle.reference_properties(),
         'static_functional': oracle.static_functional(),
         'static_members': oracle.static_members(),
         'explicit_kotlin_names': oracle.explicit_names(),

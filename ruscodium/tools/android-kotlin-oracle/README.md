@@ -44,6 +44,15 @@ collisions are compiled and checked for duplicate JNI symbols. Generation also
 runs in an empty PATH, and rejected nullable inputs must leave both outputs
 unchanged.
 
+The property probe compares complete output trees for mutable and read-only
+nullable scalar, String and Blob properties. It varies type, nullability,
+name, accessor mutability, explicit aliases, naming rules, and custom packages.
+Its host and offline Robolectric consumers cycle between null and present
+values, check String modified UTF-8, Blob copy isolation and empty values, and
+verify accessor names and descriptors. It also links both Android targets and
+checks every property JNI export. These setter-only scalar conversions produce
+no CheckJNI warnings in the tested JVM and native outputs.
+
 OpenJDK CheckJNI reports a known upstream warning for present boxed scalar
 arguments: `Call<Type>MethodV` is followed by JNI work without an intervening
 exception check. The harness keeps full JVM and native host and Robolectric
@@ -105,7 +114,7 @@ Hamcrest from the same directory by default. Supply standalone jars with
 After running the upstream Robolectric suite once, use its cached dependencies
 to run the 47 selected upstream tests and the static-member, property-documentation,
 platform-documentation, inline-documentation, String, Blob, explicit-name,
-configured naming-rule, quoted-name, and nullable consumers under Robolectric.
+configured naming-rule, quoted-name, nullable, and property consumers under Robolectric.
 The oracle compiles the selected tests and application with a temporary
 `BuildConfig` pointing at each host library. From the repository root, set
 `FUNCTIONAL_MAVEN_LOCAL` to the Maven local repository used for the upstream
