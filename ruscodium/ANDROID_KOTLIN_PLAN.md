@@ -1105,6 +1105,35 @@ A3d evidence and tested capability documentation. Keep implementation and
 verification commits separate, update stacked PR #15 after review, and keep
 all committed changes under `ruscodium/`.
 
+### A3e top-level type aliases and enumerations
+
+Start at `4bee622f5`. The Sol 6.1 max planning probe with Gluecodium 14.3.0
+showed that a builtin alias emits its own Kotlin typealias file. Kotlin
+signatures and JVM descriptors use the expanded builtin, including unsigned
+widening, Boolean getter prefixes and use-site nullability. C++ preserves
+the alias spelling. Generate these files with the original Mustache
+templates and the existing model graph. Admit direct, non-null targets
+among the thirteen supported builtin value types. Keep chained aliases,
+nullable alias targets, enum aliases and named constants deferred.
+
+Support top-level plain enums with distinct signed 32-bit numeric values,
+including implicit increments. Emit Kotlin enum classes and JNI conversion
+headers and implementations. Use the effective Kotlin package and type for
+imports, JNI class registration, overload descriptors and exports. Reuse
+the existing C++ enum values and names. Cover explicit Kotlin names,
+naming rules, nullable and non-null static method and property references,
+cross-file references and conversion includes. Reject unsupported types,
+ambiguous names, integer overflow, unsupported value aliases and collisions
+before writing either output tree.
+
+Compare complete MAIN and COMMON paths and bytes with fresh JVM runs.
+Exercise null and present values, enum identity, aliases, overload dispatch
+and property access through host JNI and offline Robolectric. Inspect
+compiled descriptors, both NDK API 24 architectures and JNI exports. Check
+name and model mutations, empty-PATH generation, mixed-input failures,
+Rust and Python tests, templates and retained C++ parity. Use Terra 6.1
+xhigh for implementation and Sol 6.1 xhigh for independent review.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at

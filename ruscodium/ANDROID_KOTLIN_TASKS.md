@@ -561,6 +561,24 @@ Keep later-stage items open until their broader acceptance gates pass.
   provenance/evidence and capability docs, and commit implementation and
   verification separately before updating stacked PR #15.
 
+## A3e top-level type aliases and enumerations
+
+- [ ] Commit the plan and task list before implementation.
+- [ ] Generate direct builtin aliases and expand their Kotlin/JNI uses while
+  preserving nullable references, C++ spellings and overload safety.
+- [ ] Render plain top-level enums and both JNI conversion files through
+  the original templates. Verify numeric values, names and imports.
+- [ ] Support static methods and properties with aliases and enums, including
+  nullable use sites, overloads and cross-package references.
+- [ ] Guard named type, enum value, output and signature collisions and verify
+  rejected mixed inputs preserve both output trees.
+- [ ] Compare complete live JVM file trees, custom options and mutations.
+  Check Java-free generation from a separate directory.
+- [ ] Verify Kotlin descriptors, host JNI, offline Robolectric and Android
+  API 24 links and exports for arm64-v8a and x86_64.
+- [ ] Complete independent review, release verification, retained C++ checks,
+  usage documentation and evidence, then update stacked PR #15.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with broader escaped identifiers, duplicate type disambiguation,
