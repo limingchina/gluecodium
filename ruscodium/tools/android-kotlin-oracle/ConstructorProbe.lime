@@ -1,0 +1,68 @@
+package probe.constructors
+
+typealias Count = UInt
+
+struct Defaults {
+    required: Int
+    byte_value: Byte = -12
+    ubyte_value: UByte = 23
+    short_value: Short = -123
+    ushort_value: UShort = 234
+    int_value: Int = -1234
+    uint_value: UInt = 1234
+    long_value: Long = -12345
+    ulong_value: ULong = 12345
+    enabled: Boolean = true
+    float_value: Float = 1.25
+    double_value: Double = -2.5
+    text: String = "hello"
+    count: Count = 42
+    optional_count: Count? = 5
+    missing_count: Count? = null
+    optional_text: String? = null
+}
+
+struct Empty {
+    first: Int = 11
+    second: Int = 22
+    field constructor()
+    field constructor(second, first)
+}
+
+@Kotlin("MutableRecord") struct Mutable {
+    first: Int
+    second: Int = 22
+    label: String = "default"
+    field constructor(first)
+    field constructor(second, first, label)
+}
+
+@Immutable struct Implicit {
+    first: Int
+    second: Int = 22
+    label: String = "default"
+}
+
+@Immutable struct Partial {
+    first: Int
+    second: Int = 22
+    label: String = "default"
+    field constructor(first)
+}
+
+@Immutable struct Reordered {
+    first: Int
+    second: Int = 22
+    label: String = "default"
+    field constructor(first)
+    field constructor(second, first, label)
+}
+
+class Store {
+    static fun defaults(value: Defaults): Defaults
+    static fun empty(value: Empty): Empty
+    static fun echo_mutable(value: Mutable): Mutable
+    static fun implicit(value: Implicit): Implicit
+    static fun partial(value: Partial): Partial
+    static fun reordered(value: Reordered): Reordered
+}

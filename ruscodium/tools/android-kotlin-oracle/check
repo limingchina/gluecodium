@@ -1503,6 +1503,79 @@ class AliasProbe {
         print('structs: whole trees match, JNI runtime passes, and both Android links pass', flush=True)
         return {'outputs': files, 'variants': variants, **runtime}
 
+    def struct_constructors(self):
+        folder = self.work / 'struct-constructors'
+        folder.mkdir()
+        source = HERE / 'ConstructorProbe.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source,
+                 '--templates', TEMPLATES, '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('struct constructors flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+        variants = {}
+        for name, content, options in (
+            ('default', original.replace('int_value: Int = -1234', 'int_value: Int = 123'), DEFAULT_OPTIONS),
+            ('alias-null', original.replace('optional_count: Count? = 5', 'optional_count: Count? = null'), DEFAULT_OPTIONS),
+            ('constructor-order', original.replace('field constructor(second, first, label)', 'field constructor(first, second, label)'), DEFAULT_OPTIONS),
+            ('empty-constructor', original.replace('field constructor()\n', ''), DEFAULT_OPTIONS),
+            ('immutable', original.replace('@Immutable struct Partial', 'struct Partial'), DEFAULT_OPTIONS),
+            ('rename', original.replace('"MutableRecord"', '"ChangedRecord"'), DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS),
+            ('rules', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            changed = case / source.name
+            changed.write_text(content, encoding='utf-8')
+            rules = None
+            if name == 'rules':
+                rules = case / 'rules.properties'
+                rules.write_text('type.prefix=New\nfield.prefix=item\nmethod.prefix=call\n', encoding='ascii')
+            outputs, _, _ = self.compare_generation(case, [changed], options, rules)
+            if outputs['MAIN'] == files['MAIN']:
+                raise ValueError(f'struct constructors {name} did not change MAIN')
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+        prefix = 'Java_com_example_probe_constructors_Store_'
+        exports = {prefix + name for name in ('defaults', 'empty', 'echoMutable', 'implicit', 'partial', 'reordered')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'ConstructorProbeConsumer.kt',
+                                       HERE / 'constructor_probe.cpp', exports, warnings=self.constructor_warnings)
+        for label in ('jvm', 'native'):
+            classes = folder / f'{label}-build/classes'
+            descriptors = {}
+            for name in ('Defaults', 'Empty', 'MutableRecord', 'Implicit', 'Partial', 'Reordered', 'Store'):
+                descriptors[name] = self.run(self.javap, '-classpath', classes, '-s',
+                                             'com.example.probe.constructors.' + name)
+            for name in ('MutableRecord', 'Implicit', 'Partial', 'Reordered'):
+                value = descriptors[name]
+                for signature in ('(I)V', '(IILjava/lang/String;)V'):
+                    if 'descriptor: ' + signature not in value:
+                        raise ValueError(f'missing {name} constructor descriptor {signature}')
+                modifier = 'final ' if name in ('Implicit', 'Partial', 'Reordered') else ''
+                for field, kind in (('first', 'int'), ('second', 'int'), ('label', 'java.lang.String')):
+                    if f'public {modifier}{kind} {field};' not in value:
+                        raise ValueError(f'unexpected {name}.{field} field modifiers')
+            for signature in ('()V', '(II)V'):
+                if 'descriptor: ' + signature not in descriptors['Empty']:
+                    raise ValueError(f'missing Empty constructor descriptor {signature}')
+            if 'descriptor: (I)V' not in descriptors['Defaults']:
+                raise ValueError('missing Defaults constructor descriptor')
+            runtime[label]['javap'] = descriptors
+        if runtime['jvm']['javap'] != runtime['native']['javap']:
+            raise ValueError('struct constructor JVM descriptors differ')
+        print('struct constructors: whole trees match, JNI runtime passes, and both Android links pass', flush=True)
+        return {'outputs': files, 'variants': variants, **runtime}
+
+    def constructor_warnings(self, output):
+        # Nullable UInt aliases use the upstream boxed Long conversion.
+        pattern = re.compile(r'WARNING in native method: JNI call made without checking exceptions when required to from (CallLongMethodV)\n\s+at com\.example\.probe\.constructors\.Store\.(defaults)\(Native Method\)')
+        matches = pattern.findall(output)
+        if output.count('WARNING') != len(matches) or re.search(r'FATAL ERROR|JNI DETECTED ERROR|Exception in thread', output):
+            raise ValueError(f'unexpected constructor CheckJNI diagnostic: {output}')
+        if not matches or len(matches) > 20:
+            raise ValueError(f'unexpected constructor CheckJNI fingerprint: {matches}')
+        return {'CallLongMethodV defaults': len(matches)}
+
     def struct_warnings(self, output):
         # Upstream boxed primitive conversion omits exception checks; enforce its fingerprint.
         pattern = re.compile(r'WARNING in native method: JNI call made without checking exceptions when required to from (Call(?:Int|Long)MethodV)\n\s+at com\.example\.app\.records\.Store\.(\w+)\(Native Method\)')
@@ -1629,10 +1702,16 @@ class ShadowedProperty {
         expected = manifest(main)
         cases = {
             'empty struct': ('struct Rejected {}', 'struct|field|empty'),
-            'explicit struct default': ('struct Rejected { value: Int = 1 }', 'struct|field|default'),
-            'explicit null struct default': ('struct Rejected { value: Int? = null }', 'default'),
-            'explicit field constructor': ('struct Rejected { value: Int\nfield constructor(value) }', 'struct|field|constructor'),
-            'struct with immutable fields': ('@Immutable struct Rejected { value: Int }', 'annotat|unsupported|immutable'),
+            'constructor unknown field': ('struct Rejected { value: Int\nfield constructor(missing) }', 'field|constructor|unknown|missing'),
+            'constructor repeated field': ('struct Rejected { value: Int\nfield constructor(value, value) }', 'field|constructor|repeat|duplicate'),
+            'constructor omitted required field': ('struct Rejected { value: Int\nfield constructor() }', 'field|constructor|required|default'),
+            'constructor JVM collision': ('struct Rejected { first: UByte = 1 second: Short = 2\nfield constructor(first)\nfield constructor(second) }', 'colli|overload|signature'),
+            'constructor C++ collision': ('struct Rejected { first: Int = 1 second: Int = 2\nfield constructor(first)\nfield constructor(second) }', 'colli|overload|signature'),
+            'struct enum default': ('enum Color { red }\nstruct Rejected { value: Color = Color.red }', 'default|enum|field'),
+            'struct blob default': ('struct Rejected { value: Blob = [1] }', 'default|blob|field'),
+            'struct escaped string default': ('struct Rejected { value: String = "hello\\nworld" }', 'default|string|field'),
+            'struct interpolated string default': ('struct Rejected { value: String = "hello$world" }', 'default|string|field'),
+            'struct out of range default': ('struct Rejected { value: Byte = 128 }', 'default|range|field|byte'),
             'struct-valued field': ('struct Other { value: Int }\nstruct Rejected { other: Other }', 'struct|field|type'),
             'nullable struct-valued field': ('struct Other { value: Int }\nstruct Rejected { other: Other? }', 'struct|field|type'),
             'struct collection field': ('struct Rejected { values: List<Int> }', 'struct|field|type'),
@@ -1990,6 +2069,7 @@ def main(args, work):
                                         'AliasProbe.lime', 'AliasProbeConsumer.kt', 'alias_probe.cpp',
                                         'NamedTypes.lime', 'NamedUse.lime', 'NamedUseConsumer.kt', 'named_use.cpp',
                                         'StructTypes.lime', 'StructUse.lime', 'StructUseConsumer.kt', 'struct_use.cpp',
+                                        'ConstructorProbe.lime', 'ConstructorProbeConsumer.kt', 'constructor_probe.cpp',
                                         'robolectric-classpath.init.gradle')], HERE),
         'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
         'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
@@ -2018,6 +2098,7 @@ def main(args, work):
         'reference_properties': oracle.reference_properties(),
         'named_types': oracle.named_types(),
         'structs': oracle.structs(),
+        'struct_constructors': oracle.struct_constructors(),
         'static_functional': oracle.static_functional(),
         'static_members': oracle.static_members(),
         'explicit_kotlin_names': oracle.explicit_names(),

@@ -106,8 +106,16 @@ constructors, Kotlin field and struct renames and documentation. The consumer
 round-trips mutable structs through nullable and required methods, overloads
 and static properties, including copies. Variants exercise type and nullability
 mutations, naming rules and custom options. Mixed-input negatives verify clean
-rejection of unsupported struct shapes and signature collisions. Explicit
-field defaults, struct-valued fields and explicit constructors remain deferred.
+rejection of unsupported struct shapes and signature collisions. A separate
+constructor fixture compares default and custom trees and mutations of defaults,
+names, immutable fields and constructor order. It covers finite numeric,
+Boolean and simple String defaults, builtin aliases and nullable null defaults;
+empty, partial and reordered full field constructors; and immutable implicit,
+partial and reordered constructors. Distinct same-typed field values expose JNI
+argument order errors. Kotlin and native consumers check omitted defaults and
+round trips; javap checks descriptors and final fields, and both Android links
+check exports. Mixed-input negatives verify unsupported defaults and constructor
+errors preserve outputs. Struct-valued fields and complex defaults remain deferred.
 
 Run from the repository root on Linux x86-64 with Rust, Python 3, Java 17, a
 host C++17 compiler, Android SDK API 31 and Android NDK 24.0.8215888. Build the
@@ -134,7 +142,7 @@ Hamcrest from the same directory by default. Supply standalone jars with
 After running the upstream Robolectric suite once, use its cached dependencies
 to run the 47 selected upstream tests and the static-member, property-documentation,
 platform-documentation, inline-documentation, String, Blob, explicit-name,
-configured naming-rule, quoted-name, nullable, property, named-type, and struct consumers under Robolectric.
+configured naming-rule, quoted-name, nullable, property, named-type, struct, and constructor consumers under Robolectric.
 The oracle compiles the selected tests and application with a temporary
 `BuildConfig` pointing at each host library. From the repository root, set
 `FUNCTIONAL_MAVEN_LOCAL` to the Maven local repository used for the upstream
