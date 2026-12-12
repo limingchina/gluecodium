@@ -89,6 +89,16 @@ declarations, with overloads, accessors and a constant exercised through a
 Kotlin consumer. It also checks a source and naming-rule mutation and compares
 ordinary identifiers with and without backticks.
 
+The named-type case compares direct aliases of all 13 supported built-ins and
+plain enums, including nullable and non-null static methods and properties.
+It exercises enum values and alias conversions through host JNI and checks
+compiled JVM descriptors and Android exports. A separate cross-package fixture
+runs enum versus scalar-alias overloads with explicit Kotlin enum and entry
+names. Variants change alias targets, nullability, enum values and names,
+options, and naming rules. A second enum exercises signed 32-bit limits,
+documented entries and mixed overloads. Mixed-input negatives cover alias chains, nullable
+targets, enum aliases, duplicate values, overflow, and signature collisions.
+
 Run from the repository root on Linux x86-64 with Rust, Python 3, Java 17, a
 host C++17 compiler, Android SDK API 31 and Android NDK 24.0.8215888. Build the
 JVM distribution with `./gradlew :gluecodium:installDist`. Pass the directory
@@ -114,7 +124,7 @@ Hamcrest from the same directory by default. Supply standalone jars with
 After running the upstream Robolectric suite once, use its cached dependencies
 to run the 47 selected upstream tests and the static-member, property-documentation,
 platform-documentation, inline-documentation, String, Blob, explicit-name,
-configured naming-rule, quoted-name, nullable, and property consumers under Robolectric.
+configured naming-rule, quoted-name, nullable, property, and named-type consumers under Robolectric.
 The oracle compiles the selected tests and application with a temporary
 `BuildConfig` pointing at each host library. From the repository root, set
 `FUNCTIONAL_MAVEN_LOCAL` to the Maven local repository used for the upstream

@@ -1094,7 +1094,7 @@ unused.option = ignoré
         return {'outputs': files, 'mutated_inputs': manifest_inputs(mutated), 'mutated_outputs': mutated_files,
                 'equivalents': equivalents, **runtime}
 
-    def binding_runtime(self, folder, jvm, native, consumer, handwritten_source, exports, nullable=False):
+    def binding_runtime(self, folder, jvm, native, consumer, handwritten_source, exports, warnings=None):
         robolectric_sources = []
         if self.robolectric_jars:
             runner = folder / 'BindingRobolectricTest.kt'
@@ -1125,21 +1125,21 @@ class BindingRobolectricTest {
                                                  exports if label == 'native' else ())
             outcome = self.run(self.java, '-Xcheck:jni', '-cp', f'{classes}:{self.stdlib}',
                                f'{consumer.stem}Kt', library).strip()
-            if (not nullable and outcome != 'Kotlin/JNI binding checks passed') or (nullable and 'Kotlin/JNI binding checks passed' not in outcome.splitlines()):
+            if (not warnings and outcome != 'Kotlin/JNI binding checks passed') or (warnings and 'Kotlin/JNI binding checks passed' not in outcome.splitlines()):
                 raise ValueError(f'unexpected binding result for {folder.name}: {outcome!r}')
             result = {'host_jni': outcome, 'android': android}
-            if nullable:
-                result['host_warning_fingerprint'] = self.nullable_warnings(outcome)
+            if warnings:
+                result['host_warning_fingerprint'] = warnings(outcome)
             if self.robolectric_jars:
                 result['robolectric'] = self.run_robolectric(
                     classes, f'-Doracle.host.library={library}', ['BindingRobolectricTest'], 1)
-                if nullable:
-                    result['robolectric_warning_fingerprint'] = self.nullable_warnings(result['robolectric'])
+                if warnings:
+                    result['robolectric_warning_fingerprint'] = warnings(result['robolectric'])
             results[label] = result
-        if nullable:
-            compare('nullable host warning fingerprints', results['jvm']['host_warning_fingerprint'], results['native']['host_warning_fingerprint'])
+        if warnings:
+            compare('host warning fingerprints', results['jvm']['host_warning_fingerprint'], results['native']['host_warning_fingerprint'])
             if self.robolectric_jars:
-                compare('nullable Robolectric warning fingerprints', results['jvm']['robolectric_warning_fingerprint'], results['native']['robolectric_warning_fingerprint'])
+                compare('Robolectric warning fingerprints', results['jvm']['robolectric_warning_fingerprint'], results['native']['robolectric_warning_fingerprint'])
         if self.robolectric_jars:
             print(f'{folder.name}: offline Robolectric passes against both generators', flush=True)
         return {'robolectric_runner': file_hashes(robolectric_sources, folder), **results}
@@ -1215,7 +1215,7 @@ class BindingRobolectricTest {
             variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
         prefix = 'Java_com_example_probe_NullableProbe_'
         exports = {prefix + item for item in ('pick__', 'pick__I', 'pick__Ljava_lang_Integer_2', 'pair', 'byteValue', 'blobValue', 'ordered')}
-        runtime = self.binding_runtime(folder, jvm, native, HERE / 'NullableProbeConsumer.kt', HERE / 'nullable_probe.cpp', exports, nullable=True)
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'NullableProbeConsumer.kt', HERE / 'nullable_probe.cpp', exports, warnings=self.nullable_warnings)
         for label in ('jvm', 'native'):
             descriptors = self.run(self.javap, '-classpath', folder / f'{label}-build/classes', '-s', 'com.example.probe.NullableProbe')
             for signature in ('()I', '(I)I', '(Ljava/lang/Integer;)Ljava/lang/Integer;', '(Ljava/lang/Integer;Ljava/lang/Double;)Ljava/lang/Double;', '(Ljava/lang/String;I[BI)I', '([B)[B'):
@@ -1316,6 +1316,128 @@ class BindingRobolectricTest {
             runtime[label]['javap'] = descriptors
         print('reference properties: whole trees match, JNI runtime passes, and both Android links pass', flush=True)
         return {'outputs': files, 'variants': variants, **runtime}
+
+    def named_type_warnings(self, output):
+        # Upstream unboxing omits an exception check after primitive calls.
+        pattern = re.compile(r'WARNING in native method: JNI call made without checking exceptions when required to from (Call(?:Byte|Short|Int|Long|Boolean|Float|Double)MethodV)\n\s+at com\.example\.probe\.AliasProbe\.(\w+)\(Native Method\)')
+        matches = pattern.findall(output)
+        if output.count('WARNING') != len(matches) or re.search(r'FATAL ERROR|JNI DETECTED ERROR|Exception in thread', output):
+            raise ValueError(f'unexpected named type CheckJNI diagnostic: {output}')
+        allowed = {'Byte': 'Byte', 'Ubyte': 'Short', 'Short': 'Short', 'Ushort': 'Int',
+                   'Int': 'Int', 'Uint': 'Long', 'Long': 'Long', 'Ulong': 'Long',
+                   'Boolean': 'Boolean', 'Float': 'Float', 'Double': 'Double'}
+        counts = {}
+        for call, method in matches:
+            expected = next((kind for name, kind in allowed.items()
+                             if method == 'optionalEcho' + name), None)
+            if expected is None or call != 'Call' + expected + 'MethodV':
+                raise ValueError(f'unexpected named type warning {call} in {method}')
+            key = f'{call} {method}'
+            counts[key] = counts.get(key, 0) + 1
+        expected = {f'Call{kind}MethodV optionalEcho{name}' for name, kind in allowed.items()}
+        if set(counts) != expected or any(count < 1 or count > 20 for count in counts.values()):
+            raise ValueError(f'unexpected named type CheckJNI fingerprint: {counts}')
+        return counts
+
+    def named_types(self):
+        folder = self.work / 'named-types'
+        folder.mkdir()
+        source = HERE / 'AliasProbe.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('named types flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+        variants = {}
+        for name, value, options in (
+            ('multiple-enums', original.replace(
+                'typealias AliasByte = Byte', '// An **octet**.\n@Kotlin("Octet") typealias AliasByte = Byte'
+            ).replace('class AliasProbe {', """// Additional enum with both signed limits.
+@Kotlin("AxisKind") enum Axis {
+    // Minimum value.
+    left = -2147483648,
+    middle,
+    right = 2147483647
+}
+class AliasProbe {
+    static fun mix(axis: Axis, shade: Shade?): Axis?
+    static fun mix(shade: Shade, axis: Axis?): Shade"""), DEFAULT_OPTIONS),
+            ('target', original.replace('AliasByte = Byte', 'AliasByte = Short'), DEFAULT_OPTIONS),
+            ('nullable', original.replace('input: AliasByte): AliasByte', 'input: AliasByte?): AliasByte'), DEFAULT_OPTIONS),
+            ('enum-value', original.replace('green = 7', 'green = -7'), DEFAULT_OPTIONS),
+            ('enum-name', original.replace('enum Shade', '@Kotlin("Hue") enum Shade'), DEFAULT_OPTIONS),
+            ('entry-name', original.replace('    green = 7,', '    @Kotlin("VERDANT") green = 7,'), DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS),
+            ('rules', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_text(value, encoding='utf-8')
+            rules = None
+            if name == 'rules':
+                rules = case / 'rules.properties'
+                rules.write_text('type.prefix=New\nmethod.prefix=call\n', encoding='ascii')
+            outputs, _, _ = self.compare_generation(case, [lime], options, rules)
+            if outputs['MAIN'] == files['MAIN']:
+                raise ValueError(f'named types {name} did not change MAIN')
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+        cross = folder / 'cross-package'
+        cross.mkdir()
+        cross_files, cross_jvm, cross_native = self.compare_generation(
+            cross, [HERE / 'NamedTypes.lime', HERE / 'NamedUse.lime'], DEFAULT_OPTIONS)
+        cross_prefix = 'Java_com_example_app_view_Widget_'
+        cross_exports = {cross_prefix + name for name in (
+            'setTone__Lcom_example_transport_types_Hue_2_3B', 'setTone__I_3B',
+            'isPending', 'setPending', 'getPrimary', 'setPrimary')}
+        cross_runtime = self.binding_runtime(cross, cross_jvm, cross_native, HERE / 'NamedUseConsumer.kt',
+                                             HERE / 'named_use.cpp', cross_exports)
+        for label in ('jvm', 'native'):
+            descriptors = self.run(self.javap, '-classpath', cross / f'{label}-build/classes', '-s',
+                                   'com.example.app.view.Widget')
+            for signature in ('(Lcom/example/transport/types/Hue;[B)I',
+                              '(I[B)Lcom/example/transport/types/Hue;',
+                              '()Lcom/example/transport/types/Hue;',
+                              '(Lcom/example/transport/types/Hue;)V'):
+                if 'descriptor: ' + signature not in descriptors:
+                    raise ValueError(f'missing cross-package descriptor {signature}')
+            cross_runtime[label]['javap'] = descriptors
+        if cross_runtime['jvm']['javap'] != cross_runtime['native']['javap']:
+            raise ValueError('cross-package JVM descriptors differ')
+        prefix = 'Java_com_example_probe_AliasProbe_'
+        types = {'Byte': ('B', 'Ljava/lang/Byte;'), 'Ubyte': ('S', 'Ljava/lang/Short;'),
+                 'Short': ('S', 'Ljava/lang/Short;'), 'Ushort': ('I', 'Ljava/lang/Integer;'),
+                 'Int': ('I', 'Ljava/lang/Integer;'), 'Uint': ('J', 'Ljava/lang/Long;'),
+                 'Long': ('J', 'Ljava/lang/Long;'), 'Ulong': ('J', 'Ljava/lang/Long;'),
+                 'Boolean': ('Z', 'Ljava/lang/Boolean;'), 'Float': ('F', 'Ljava/lang/Float;'),
+                 'Double': ('D', 'Ljava/lang/Double;'), 'String': ('Ljava/lang/String;', 'Ljava/lang/String;'),
+                 'Blob': ('[B', '[B'), 'Shade': ('Lcom/example/probe/Shade;', 'Lcom/example/probe/Shade;')}
+        names = set()
+        for name in types:
+            getter = 'is' if name == 'Boolean' else 'get'
+            names.update(('echo' + name, 'optionalEcho' + name, getter + name + 'Value',
+                          'set' + name + 'Value', getter + 'Optional' + name, 'setOptional' + name))
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'AliasProbeConsumer.kt',
+                                       HERE / 'alias_probe.cpp', {prefix + name for name in names},
+                                       warnings=self.named_type_warnings)
+        for label in ('jvm', 'native'):
+            descriptors = self.run(self.javap, '-classpath', folder / f'{label}-build/classes', '-s',
+                                   'com.example.probe.AliasProbe')
+            for name, (plain, optional) in types.items():
+                getter = 'is' if name == 'Boolean' else 'get'
+                signatures = [('echo' + name, f'({plain}){plain}'),
+                              ('optionalEcho' + name, f'({optional}){optional}'),
+                              (getter + name + 'Value', f'(){plain}'), ('set' + name + 'Value', f'({plain})V'),
+                              (getter + 'Optional' + name, f'(){optional}'), ('setOptional' + name, f'({optional})V')]
+                for method, signature in signatures:
+                    if not re.search(r'\b' + method + r'\([^\n]*\);\n\s+descriptor: ' + re.escape(signature) + r'\n', descriptors):
+                        raise ValueError(f'missing named type descriptor {method} {signature}')
+            runtime[label]['javap'] = descriptors
+        if runtime['jvm']['javap'] != runtime['native']['javap']:
+            raise ValueError('named type JVM descriptors differ')
+        print('named types: whole trees match, JNI runtime passes, and both Android links pass', flush=True)
+        return {'outputs': files, 'variants': variants, 'cross_package': {'outputs': cross_files, **cross_runtime}, **runtime}
 
     def nullable_reference_collisions(self):
         folder = self.work / 'nullable-reference-collisions'
@@ -1431,7 +1553,17 @@ class ShadowedProperty {
             'nullable Date': ('class Rejected { static fun test(value: Date?): Int }', 'type|nullable'),
             'nullable Duration': ('class Rejected { static fun test(value: Duration?): Int }', 'type|nullable'),
             'nullable Locale': ('class Rejected { static fun test(value: Locale?): Int }', 'type|nullable'),
-            'nullable alias': ('typealias Alias = Int\nclass Rejected { static fun test(value: Alias?): Int }', 'type|alias|nullable|class'),
+            'alias chain': ('typealias First = Int\ntypealias Second = First', 'alias|type|chain'),
+            'nullable alias target': ('typealias Alias = Int?', 'alias|type|nullable'),
+            'enum alias': ('enum Color { red }\ntypealias Alias = Color', 'alias|type|enum'),
+            'duplicate enum values': ('enum Color { red = 1, blue = 1 }', 'enum|duplicate|value'),
+            'enum Companion shadow': ('@Kotlin("Companion") enum Color { red }', 'enum|name|reserved|collision'),
+            'enum entry name shadow': ('enum Color { @Kotlin("name") red }', 'enum|name|reserved|collision'),
+            'enum entry ordinal shadow': ('enum Color { @Kotlin("ordinal") red }', 'enum|name|reserved|collision'),
+            'enum entry JvmField shadow': ('enum Color { @Kotlin("JvmField") red }', 'enum|name|reserved|collision|shadow'),
+            'enum overflow': ('enum Color { red = 2147483647, blue }', 'enum|overflow|range|value'),
+            'alias widened overload': ('typealias Count = UInt\nclass Rejected { static fun test(v: Count): Int static fun test(v: Long): Int }', 'colli|overload|signature'),
+            'enum nullability overload': ('enum Color { red }\nclass Rejected { static fun test(v: Color): Int static fun test(v: Color?): Int }', 'colli|overload|signature'),
             'nullable default': ('class Rejected { static fun test(value: Int? = null): Int }', 'default|type|nullable|expected'),
             'nullable annotation': ('class Rejected { static fun test(value: @Cpp(Type="void*") Int?): Int }', 'annotat|type'),
             'nullable widened Short': ('class Rejected { static fun test(v: UByte?): Int static fun test(v: Short?): Int }', 'colli|overload'),
@@ -1450,7 +1582,6 @@ class ShadowedProperty {
             'Date method type': ('class Rejected { static fun test(value: Date): Int }', 'scalar|type'),
             'Blob constant': ('class Rejected {\nconst value: Blob = []\n}', 'constant|type'),
             'Blob collection': ('class Rejected { static fun test(value: List<Blob>): Int }', 'scalar|type'),
-            'Blob through type alias': ('typealias Data = Blob\nclass Rejected { static fun test(value: Data): Int }', 'scalar|type|class|typealias'),
             'Blob annotation': ('class Rejected { static fun test(value: @Cpp(Type="void*") Blob): Int }', 'scalar|type|annotation'),
             'Blob overloaded only by return type': ('class Rejected { static fun test(value: Blob): Int static fun test(value: Blob): Blob }', 'collision|duplicate|overload'),
             'Blob overload with widened scalar collision': ('class Rejected { static fun test(value: Blob, n: UByte): Int static fun test(value: Blob, n: Short): Blob }', 'collision|duplicate|overload'),
@@ -1460,7 +1591,6 @@ class ShadowedProperty {
             'aliased boolean hides later JNI parameter type': ('class Rejected { static fun test(@Kotlin("boolean") first: Int, data: Boolean): Blob }', 'jboolean typedef'),
             'ByteArray shadows Kotlin Blob type': ('class ByteArray {}\nclass Rejected { static fun test(): Blob }', 'ByteArray.*shadow'),
             'String collection': ('class Rejected { static fun test(value: List<String>): Int }', 'scalar|type'),
-            'String through type alias': ('typealias Text = String\nclass Rejected { static fun test(value: Text): Int }', 'scalar|type|class|typealias'),
             'String external C++ type': ('class Rejected { static fun test(value: @Cpp(Type="char*") String): Int }', 'scalar|type|annotation'),
             'String overloaded only by return type': ('class Rejected { static fun test(value: String): Int static fun test(value: String): String }', 'collision|duplicate|overload'),
             'String overload with widened scalar collision': ('class Rejected { static fun test(value: String, n: UByte): Int static fun test(value: String, n: Short): String }', 'collision|duplicate|overload'),
@@ -1471,7 +1601,6 @@ class ShadowedProperty {
             'nullable named property': ('class Other {}\nclass Rejected {\nstatic property value: Other?\n}', 'property|type|class'),
             'nullable collection property': ('class Rejected {\nstatic property value: List<Int>?\n}', 'property|type'),
             'nullable Date property': ('class Rejected {\nstatic property value: Date?\n}', 'property|type'),
-            'nullable property alias': ('typealias Alias = Int\nclass Rejected {\nstatic property value: Alias?\n}', 'property|type|alias|class'),
             'Blob property ByteArray shadow': ('class ByteArray {}\nclass Rejected {\nstatic property value: Blob?\n}', 'ByteArray.*shadow'),
             'cached property': ('class Rejected {\n@Cached static property value: Int { get }\n}', 'annotation|cached|property'),
             'void property': ('class Rejected {\nstatic property value: Void\n}', 'property|type|void'),
@@ -1488,7 +1617,6 @@ class ShadowedProperty {
             'constant annotation shadow': ('class Rejected {\nconst value: Int = 1\n}\nclass JvmField {\nstatic fun enabled(): Boolean\n}', 'annotation|shadow|reserved'),
             'C++ constant macro collision': ('class Rejected {\nconst int32_max: Int = 17\n}', 'constant|macro'),
             'JNI stdio macro collision': ('class Rejected {\nconst eof: Int = 17\n}', 'constant|macro'),
-            'non-class root': ('enum Rejected { RED }', 'class|enum'),
             'annotation': ('@Kotlin(Skip)\nclass Rejected { static fun test(): Int }', 'annotat|attribute|plain'),
             'mixed Kotlin naming attributes': ('@Kotlin(Name = "Renamed", Skip = "Lite")\nclass Rejected { static fun test(): Int }', 'annotat|kotlin|name'),
             'list-valued Kotlin name': ('@Kotlin(Name = ["Renamed"])\nclass Rejected { static fun test(): Int }', 'annotat|kotlin|name'),
@@ -1765,6 +1893,8 @@ def main(args, work):
                                         'BlobProbe.lime', 'BlobProbeConsumer.kt', 'blob_probe.cpp',
                                         'NullableProbe.lime', 'NullableProbeConsumer.kt', 'nullable_probe.cpp',
                                         'PropertyProbe.lime', 'PropertyProbeConsumer.kt', 'property_probe.cpp',
+                                        'AliasProbe.lime', 'AliasProbeConsumer.kt', 'alias_probe.cpp',
+                                        'NamedTypes.lime', 'NamedUse.lime', 'NamedUseConsumer.kt', 'named_use.cpp',
                                         'robolectric-classpath.init.gradle')], HERE),
         'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
         'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
@@ -1791,6 +1921,7 @@ def main(args, work):
         'blob_methods': oracle.blob_methods(),
         'nullable_methods': oracle.nullable_methods(),
         'reference_properties': oracle.reference_properties(),
+        'named_types': oracle.named_types(),
         'static_functional': oracle.static_functional(),
         'static_members': oracle.static_members(),
         'explicit_kotlin_names': oracle.explicit_names(),

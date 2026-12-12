@@ -1,0 +1,11 @@
+package app.view
+import transport.ty_pes.Switch
+import transport.ty_pes.Metric
+import transport.ty_pes.Buffer
+import transport.ty_pes.Color
+class Widget {
+ static property pending: Switch?
+ static property primary: Color?
+ static fun setTone(color: Color, buffer: Buffer?): Metric
+ static fun setTone(code: Metric, buffer: Buffer?): Color
+}
