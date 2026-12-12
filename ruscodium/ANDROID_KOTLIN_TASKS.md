@@ -520,42 +520,42 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A3d built-in static property conversions
 
-- [ ] Commit the Sol 6.1 max A3d plan and this unchecked list before Terra
+- [x] Commit the Sol 6.1 max A3d plan and this unchecked list before Terra
   6.1 xhigh implementation; preserve original production Mustache templates.
-- [ ] Admit non-null String/Blob and all thirteen nullable built-in property
+- [x] Admit non-null String/Blob and all thirteen nullable built-in property
   types for default/explicit mutable and read-only static accessors, including
   property-only classes. Separate property validation from unchanged non-null
   scalar constant validation and retain all deferred declaration/type guards.
-- [ ] Reuse canonical accessor type references, existing nullable descriptors,
+- [x] Reuse canonical accessor type references, existing nullable descriptors,
   Boolean getter naming, JNI conversion bodies and C++ optional/includes.
   Verify property-only converter includes and complete MAIN/COMMON inventory.
-- [ ] Extend Blob package discovery and ByteArray shadow guards to property
+- [x] Extend Blob package discovery and ByteArray shadow guards to property
   uses across separate inputs, normalized packages, aliases and naming rules.
   Preserve accessor/method/constant/JNI collisions, source-name disambiguation,
   output paths and effective setter-parameter safety.
-- [ ] Add a property probe through existing oracle helpers. Compare complete
+- [x] Add a property probe through existing oracle helpers. Compare complete
   live JVM/native Kotlin/JNI/C++ trees for default/custom options, accessor
   aliases, naming rules/setter names, quoted identifiers and property docs.
   Independently mutate nullability, type, source/accessor name and mutability;
   inspect compiled descriptors, read-only setter absence and JNI exports.
-- [ ] Exercise mutable and independently initialized read-only native values
+- [x] Exercise mutable and independently initialized read-only native values
   for every added type: null/present/zero/false, numeric boundaries, unsigned
   widening/ULong bits, floating special values, repeated writes and null reset.
   Retain String modified UTF-8/null-empty and Blob null-empty/shared-pointer,
   byte-pattern, storage lifetime and setter/getter copy-isolation checks.
-- [ ] Compile all generated Kotlin/JNI/C++/runtime sources for both generators;
+- [x] Compile all generated Kotlin/JNI/C++/runtime sources for both generators;
   run host JNI and offline Robolectric with CheckJNI. Extend the existing
   bounded warning verifier with a reference-derived property accessor/kind/count
   fingerprint, retain full logs and reject unexpected diagnostics. Preserve
   all 47 upstream functional tests and earlier consumers.
-- [ ] Link complete output using NDK r24/API 24 for arm64-v8a and x86_64 with
+- [x] Link complete output using NDK r24/API 24 for arm64-v8a and x86_64 with
   undefined symbols forbidden; verify ELF architectures/accessor exports and
   label host, Android link and device-execution evidence separately.
-- [ ] Replace only newly admitted property negatives; verify mixed-input
+- [x] Replace only newly admitted property negatives; verify mixed-input
   no-write failures for retained constants, unsupported property shapes/types,
   accessor collisions, setter names and property-only Blob package shadows.
   Retain Java-free generation from another working directory with empty PATH.
-- [ ] Pass formatting, offline all-target Clippy, Rust/Python tests, release
+- [x] Pass formatting, offline all-target Clippy, Rust/Python tests, release
   build, live template identity and retained C++ comparisons. Complete Sol
   6.1 xhigh independent review, resolve material findings, record fresh A3d
   provenance/evidence and capability docs, and commit implementation and
@@ -568,7 +568,7 @@ Keep later-stage items open until their broader acceptance gates pass.
   property documentation beyond A2g/A2h, and broader property and constant
   forms. Duplicate type disambiguation depends on named type-reference
   coverage in A3/A4.
-- [ ] Complete A3 beyond the planned A3d slice with nullable and String/Blob
+- [ ] Complete A3 beyond A3d with nullable and String/Blob
   constants, broader nullable and String/Blob APIs, type aliases,
   enums, structs/defaults/field constructors, collections, Date/Duration/Locale
   and their converters.
@@ -852,3 +852,21 @@ Keep later-stage items open until their broader acceptance gates pass.
   Clippy, 192 Rust tests and 53 Python tests passed. All 318 templates and 41
   render fixtures matched. Both C++ paths matched 1,878 smoke and 1,160
   functional files and preserved the two expected strict validation failures.
+- A3d release verification on clean `c2e18a556` matched 4,425 files across
+  74 live JVM comparisons. The nine property cases cover accessor aliases,
+  naming rules, custom namespaces, quoted identifiers, and changes to the
+  property's name, type, nullability and mutability. The property-only model
+  also generated successfully with an empty `PATH`.
+  [A3d release evidence](tools/android-kotlin-oracle/results/a3d-evidence.json)
+- Both generators passed 58 offline Robolectric tests each, including the 47
+  selected upstream tests. The property consumer passed host JNI and offline
+  Robolectric with zero CheckJNI diagnostics. It checked independently
+  initialized native values, null and empty String and Blob values, copy
+  isolation, boxed scalar boundaries and the absence of read-only setters.
+  Native output linked for API 24 on `arm64-v8a` and `x86_64` with verified
+  accessor exports. All 201 rejected cases preserved both output trees.
+- Independent Sol 6.1 xhigh review covered all thirteen property types in
+  both nullability forms and all three accessor declarations. Formatting,
+  all-target Clippy, 195 Rust tests, 53 Python tests and the 318-template and
+  41-render-fixture checks passed. Both C++ paths matched 1,878 smoke and
+  1,160 functional files, with the two expected strict validation failures.
