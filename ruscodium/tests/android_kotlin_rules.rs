@@ -597,7 +597,7 @@ fn nullable_scope_and_actual_ordered_jni_typedef_guards() {
         "class Service { const value: Int? = 1\n }",
         "class Service { static fun f(): Void? }",
         "class Other {}\nclass Service { static fun f(value: Other?) }",
-        "typealias Alias = Int\nclass Service { static fun f(value: Alias?) }",
+        "typealias Alias = Int?\nclass Service { static fun f(value: Alias?) }",
         "class Service { static fun f(value: Date?) }",
         "class Service { static fun f(value: Duration?) }",
         "class Service { static fun f(value: Locale?) }",
@@ -612,6 +612,7 @@ fn nullable_scope_and_actual_ordered_jni_typedef_guards() {
         );
     }
     for source in [
+        "typealias Alias = Int\nclass Service { static fun f(value: Alias?) }",
         "class Service { static fun f(string: String?) }",
         "class Service { static fun f(value: String?, string: Int) }",
         "class Service { static fun f(byte_array: Blob?) }",
@@ -620,6 +621,43 @@ fn nullable_scope_and_actual_ordered_jni_typedef_guards() {
     ] {
         validate(&model(source), &Options::default()).unwrap_or_else(|e| panic!("{source}: {e}"));
     }
+}
+
+#[test]
+fn named_overloads_expand_nullable_aliases_and_reference_enum_conversions() {
+    let files = generate(
+        &model(
+            r#"typealias Count = UInt
+            @Kotlin("Hue") enum Color { red = -1, green, blue }
+            class Service {
+                static fun echo(value: Count?): Count?
+                static fun echo(value: Color?): Color?
+            }"#,
+        ),
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let find = |suffix: &str| {
+        &files
+            .iter()
+            .find(|f| f.path.ends_with(suffix))
+            .unwrap_or_else(|| panic!("missing {suffix}"))
+            .contents
+    };
+    assert!(find("Count.kt").contains("typealias Count = Long"));
+    assert!(find("Hue.kt").contains("GREEN(0)"));
+    let kotlin = find("Service.kt");
+    assert!(kotlin.contains("fun echo(value: Long?) : Long?"));
+    assert!(kotlin.contains("fun echo(value: Hue?) : Hue?"));
+    let jni = find("com_example_sample_Service.cpp");
+    assert!(jni.contains("Service_echo__Ljava_lang_Long_2"));
+    assert!(jni.contains("Service_echo__Lcom_example_sample_Hue_2"));
+    assert!(jni.contains("com_example_sample_Hue__Conversion.h"));
+    assert!(find("com_example_sample_Hue__Conversion.cpp").contains("::sample::Color::GREEN"));
+    assert!(!files
+        .iter()
+        .any(|f| f.path.ends_with("com_example_sample_Count__Conversion.cpp")));
 }
 
 #[test]
