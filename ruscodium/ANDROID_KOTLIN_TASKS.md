@@ -579,6 +579,22 @@ Keep later-stage items open until their broader acceptance gates pass.
 - [x] Complete independent review, release verification, retained C++ checks,
   usage documentation and evidence, then update stacked PR #15.
 
+## A3f top-level structs and implicit constructors
+
+- [ ] Commit scope and acceptance checks before implementation.
+- [ ] Validate fields, supported types, names, imports and signature collisions.
+  Keep rejected mixed inputs from modifying either output tree.
+- [ ] Render mutable Kotlin structs with required-field and zero-argument
+  constructors, field documentation, renamed fields and nullable defaults.
+- [ ] Emit JNI conversion headers and implementations. Support struct references
+  in static functions, overloads and properties across packages.
+- [ ] Compare complete live JVM output trees, variants and empty-PATH output.
+- [ ] Inspect JVM descriptors and exercise field and constructor semantics,
+  round trips, optional values, overloads and copying via host JNI and
+  offline Robolectric. Verify both Android links and exports.
+- [ ] Finish independent review, release and regression checks, documentation,
+  evidence and the update to stacked PR #15.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with broader escaped identifiers, duplicate type disambiguation,

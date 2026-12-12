@@ -1134,6 +1134,35 @@ name and model mutations, empty-PATH generation, mixed-input failures,
 Rust and Python tests, templates and retained C++ parity. Use Terra 6.1
 xhigh for implementation and Sol 6.1 xhigh for independent review.
 
+### A3f top-level structs and implicit constructors
+
+Start at `fb242fdc6`. The Sol 6.1 max planning pass identified the existing
+KotlinStruct and JNI StructConversion templates and the missing structure
+metadata. Use the original Mustache templates. Fresh Gluecodium 14.3.0
+runs show that a mutable field-only struct becomes a Kotlin class with
+public `@JvmField` variables. Its implicit constructor takes required fields
+in declaration order. Nullable fields default to null and an all-nullable
+struct gets a zero-argument constructor. Derive both field groups from
+the canonical graph and retain the existing C++ constructor behavior.
+
+Support nonempty public top-level structs with builtin scalar, String,
+Blob, direct builtin alias and plain enum fields, including nullable uses.
+Carry field names, supported comments, explicit Kotlin names, naming rules,
+package imports and conversion includes through both backends. Support
+nullable and non-null struct parameters, returns and static properties
+on classes, including overloads and cross-package references. Reject
+unsupported shapes and collisions before writing. Defer explicit defaults,
+explicit constructors, nested or struct-valued fields, immutability,
+methods on structs, external converters and serialization.
+
+Use Terra 6.1 xhigh for implementation and Sol 6.1 xhigh for review.
+Compare both output trees to fresh JVM runs, including custom options,
+mutations and generation with no Java on PATH. Inspect compiled fields
+and constructors and exercise actual Kotlin/JNI calls, nullable values,
+copy semantics and overloads on the host and offline Robolectric. Link
+for Android API 24 on arm64-v8a and x86_64, check exports and retain
+the complete C++, template, Rust and Python regression checks.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at
