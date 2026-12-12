@@ -85,6 +85,12 @@ pub struct Decl {
 pub struct File {
     pub path: String,
     pub auxiliary: bool,
+    /// Lexical provenance retained for bounded backends that exclude quoted names.
+    #[serde(skip_serializing)]
+    pub contains_quoted_identifiers: bool,
+    /// Retains unsafe quoted token spellings before qualified names are flattened.
+    #[serde(skip_serializing)]
+    pub contains_unsafe_quoted_identifiers: bool,
     pub package: String,
     pub imports: Vec<String>,
     pub declarations: Vec<Decl>,
@@ -1060,6 +1066,16 @@ impl<'a> Parser<'a> {
 }
 pub fn parse(path: &str, src: &str, auxiliary: bool) -> Result<File, String> {
     let t = lex(path, src)?;
+    let mut quoted_identifiers = t
+        .iter()
+        .filter(|token| token.kind == "id" && token.text.starts_with('`'))
+        .peekable();
+    let contains_quoted_identifiers = quoted_identifiers.peek().is_some();
+    let contains_unsafe_quoted_identifiers = quoted_identifiers.any(|token| {
+        let mut bytes = token.text[1..token.text.len() - 1].bytes();
+        !bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+            || !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    });
     let mut p = Parser { path, src, t, i: 0 };
     p.expect("package")?;
     let package = p.qualified()?;
@@ -1079,6 +1095,8 @@ pub fn parse(path: &str, src: &str, auxiliary: bool) -> Result<File, String> {
     Ok(File {
         path: path.into(),
         auxiliary,
+        contains_quoted_identifiers,
+        contains_unsafe_quoted_identifiers,
         package,
         imports,
         declarations,
@@ -1679,6 +1697,7 @@ fn resolve_impl(model: &mut Model, allow_duplicate_members: bool) -> Result<(), 
     Ok(())
 }
 
+pub mod android_kotlin;
 pub mod cpp;
 pub mod cpp_adapter;
 pub mod cpp_generation;

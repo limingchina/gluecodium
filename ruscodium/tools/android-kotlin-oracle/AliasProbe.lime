@@ -1,0 +1,77 @@
+package probe
+typealias AliasByte = Byte
+typealias AliasUByte = UByte
+typealias AliasShort = Short
+typealias AliasUShort = UShort
+typealias AliasInt = Int
+typealias AliasUInt = UInt
+typealias AliasLong = Long
+typealias AliasULong = ULong
+typealias AliasBoolean = Boolean
+typealias AliasFloat = Float
+typealias AliasDouble = Double
+typealias AliasString = String
+typealias AliasBlob = Blob
+enum Shade {
+    red,
+    green = 7,
+    blue
+}
+class AliasProbe {
+    static fun echo_byte(input: AliasByte): AliasByte
+    static fun optional_echo_byte(input: AliasByte?): AliasByte?
+    static property byte_value: AliasByte
+    static property optional_byte: AliasByte?
+    static fun echo_ubyte(input: AliasUByte): AliasUByte
+    static fun optional_echo_ubyte(input: AliasUByte?): AliasUByte?
+    static property ubyte_value: AliasUByte
+    static property optional_ubyte: AliasUByte?
+    static fun echo_short(input: AliasShort): AliasShort
+    static fun optional_echo_short(input: AliasShort?): AliasShort?
+    static property short_value: AliasShort
+    static property optional_short: AliasShort?
+    static fun echo_ushort(input: AliasUShort): AliasUShort
+    static fun optional_echo_ushort(input: AliasUShort?): AliasUShort?
+    static property ushort_value: AliasUShort
+    static property optional_ushort: AliasUShort?
+    static fun echo_int(input: AliasInt): AliasInt
+    static fun optional_echo_int(input: AliasInt?): AliasInt?
+    static property int_value: AliasInt
+    static property optional_int: AliasInt?
+    static fun echo_uint(input: AliasUInt): AliasUInt
+    static fun optional_echo_uint(input: AliasUInt?): AliasUInt?
+    static property uint_value: AliasUInt
+    static property optional_uint: AliasUInt?
+    static fun echo_long(input: AliasLong): AliasLong
+    static fun optional_echo_long(input: AliasLong?): AliasLong?
+    static property long_value: AliasLong
+    static property optional_long: AliasLong?
+    static fun echo_ulong(input: AliasULong): AliasULong
+    static fun optional_echo_ulong(input: AliasULong?): AliasULong?
+    static property ulong_value: AliasULong
+    static property optional_ulong: AliasULong?
+    static fun echo_boolean(input: AliasBoolean): AliasBoolean
+    static fun optional_echo_boolean(input: AliasBoolean?): AliasBoolean?
+    static property boolean_value: AliasBoolean
+    static property optional_boolean: AliasBoolean?
+    static fun echo_float(input: AliasFloat): AliasFloat
+    static fun optional_echo_float(input: AliasFloat?): AliasFloat?
+    static property float_value: AliasFloat
+    static property optional_float: AliasFloat?
+    static fun echo_double(input: AliasDouble): AliasDouble
+    static fun optional_echo_double(input: AliasDouble?): AliasDouble?
+    static property double_value: AliasDouble
+    static property optional_double: AliasDouble?
+    static fun echo_string(input: AliasString): AliasString
+    static fun optional_echo_string(input: AliasString?): AliasString?
+    static property string_value: AliasString
+    static property optional_string: AliasString?
+    static fun echo_blob(input: AliasBlob): AliasBlob
+    static fun optional_echo_blob(input: AliasBlob?): AliasBlob?
+    static property blob_value: AliasBlob
+    static property optional_blob: AliasBlob?
+    static fun echo_shade(input: Shade): Shade
+    static fun optional_echo_shade(input: Shade?): Shade?
+    static property shade_value: Shade
+    static property optional_shade: Shade?
+}

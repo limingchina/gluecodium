@@ -1,0 +1,41 @@
+package sample.members
+
+class StaticMembers {
+    // Initial feature state.
+    const enabled_default: Boolean = true
+    const smallest_byte: Byte = -128
+    const maximum_unsigned_byte: UByte = 255
+    const smallest_short: Short = -32768
+    const maximum_unsigned_short: UShort = 65535
+    const smallest_int: Int = -2147483648
+    const maximum_unsigned_int: UInt = 4294967295
+    const minimum_test_long: Long = -9223372036854775807
+    const maximum_test_unsigned_long: ULong = 9223372036854775807
+    const float_value: Float = -1.25
+    const double_value: Double = 3.5
+    const float_infinity: Float = Infinity
+    const float_nan: Float = NaN
+    const double_infinity: Double = -Infinity
+
+    // Number of retained items.
+    static property count: UInt {
+        // Reads the number of items.
+        get
+        // Updates the number of items.
+        set
+    }
+    static property is_ready: Boolean
+    static property fixed_offset: Long { get }
+    static property threshold: Float
+    static property bits: ULong
+
+    static fun is_same(left: Int, right: Int): Boolean
+}
+
+class ConstantsOnly {
+    const default_count: Int = 17
+}
+
+class PropertyOnly {
+    static property temperature: Byte { get }
+}

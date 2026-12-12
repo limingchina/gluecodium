@@ -1,0 +1,30 @@
+package sample.strings
+
+class StringProbe {
+    // Returns the supplied `String`.
+    // @param[input] Text to pass through JNI.
+    // @return The supplied text.
+    @Kotlin("relay_value")
+    static fun relay(@Kotlin("source_text") input: String): String
+
+    @Kotlin("relay_value")
+    static fun relay(input: Int): Int
+
+    @Kotlin("relay_value")
+    static fun relay(): String
+
+    @Kotlin("relay_value")
+    static fun relay(text: String, count: Int): String
+
+    @Kotlin("relay_value")
+    static fun relay(count: Int, text: String): String
+
+    static fun modified_utf8_size(input: String): Int
+    static fun from_modified_utf8(): String
+    static fun consume(input: String): Void
+    static fun received(): String
+    static fun joined(left: String, right: String, @Kotlin("string") count: Int): String
+
+    static property calls: Int
+    const default_count: Int = 7
+}

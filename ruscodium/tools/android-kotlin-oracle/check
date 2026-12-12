@@ -1,0 +1,1972 @@
+#!/usr/bin/env python3
+"""Compare native Android/Kotlin output to a live JVM build and test its JNI ABI."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+RUST = REPO / 'ruscodium'
+TEMPLATES = REPO / 'gluecodium/src/main/resources/templates'
+JVM_LIB = REPO / 'gluecodium/build/install/gluecodium/lib'
+FUNCTIONAL = REPO / 'functional-tests/functional'
+STATIC_CLASSES = ('StaticIntMethods', 'StaticBooleanMethods', 'StaticFloatDoubleMethods', 'StaticStringMethods',
+                  'StaticByteArrayMethods')
+ARCHITECTURES = {
+    'aarch64-linux-android24': 'AArch64',
+    'x86_64-linux-android24': 'Advanced Micro Devices X86-64',
+}
+OVERLOAD_SUFFIXES = ('', 'B', 'S', 'I', 'J', 'F', 'D', 'JZ', 'ZJ')
+JNI_DIAGNOSTIC = re.compile(r'WARNING in native method|WARNING: JNI|FATAL ERROR|JNI DETECTED ERROR')
+DEFAULT_OPTIONS = {'schema': 'gluecodium.android-kotlin.options', 'version': 1}
+CUSTOM_OPTIONS = {
+    **DEFAULT_OPTIONS,
+    'kotlin_base_package': ['org', 'acme'],
+    'kotlin_internal_package': ['bridge'],
+    'cpp_root_namespace': ['outer', 'api'],
+    'cpp_internal_namespace': ['outer', 'detail'],
+    'copyright_header': 'Copyright 2026 Android/Kotlin oracle\nMultiline test header',
+}
+
+
+def digest(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def file_hashes(paths, root):
+    return {p.relative_to(root).as_posix(): digest(p.read_bytes()) for p in sorted(paths)}
+
+
+def manifest(directory):
+    return file_hashes((p for p in directory.rglob('*') if p.is_file()), directory)
+
+
+class Oracle:
+    def __init__(self, args, work):
+        self.args = args
+        self.work = work
+        self.commands = []
+        self.java = args.java_home / 'bin/java'
+        self.javap = args.java_home / 'bin/javap'
+        self.android_jar = args.android_sdk / 'platforms/android-31/android.jar'
+        self.ndk_bin = args.ndk / 'toolchains/llvm/prebuilt/linux-x86_64/bin'
+        libraries = sorted(args.kotlin_lib.glob('kotlin-stdlib*.jar'))
+        libraries = [p for p in libraries if re.fullmatch(r'kotlin-stdlib(?:-[0-9.]+)?\.jar', p.name)]
+        if len(libraries) != 1:
+            raise ValueError(f'expected exactly one Kotlin standard library in {args.kotlin_lib}')
+        self.stdlib = libraries[0]
+        self.kotlinc = [self.java, '-cp', f'{args.kotlin_lib}/*', 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler']
+        self.robolectric_jars = []
+        if args.robolectric_classpath:
+            self.robolectric_jars = [
+                Path(line) for line in args.robolectric_classpath.read_text(encoding='utf-8').splitlines() if line
+            ]
+            if not self.robolectric_jars or not all(path.is_file() for path in self.robolectric_jars):
+                raise ValueError('Robolectric classpath must list existing jar paths, one per line')
+            if not args.robolectric_sdk_jars.is_dir():
+                raise ValueError('Robolectric SDK jars path must be a directory')
+
+    def run(self, *command, env=None, failure=None, cwd=None):
+        command = [str(arg) for arg in command]
+        cwd = self.work if cwd is None else cwd
+        result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
+        self.commands.append({'argv': command, 'cwd': str(cwd), 'exit_code': result.returncode,
+                              'empty_path': env is not None and not env.get('PATH')})
+        output = result.stdout + result.stderr
+        if failure is not None:
+            if result.returncode == 0 or not re.search(failure, result.stderr, re.IGNORECASE):
+                raise ValueError(f'expected diagnostic {failure!r} from {command!r}, got {output!r}')
+        elif result.returncode:
+            raise ValueError(f'{command!r} exited {result.returncode}\n{output}')
+        return output
+
+    def reference_manifest(self):
+        generator_jars = sorted(self.args.jvm_lib.glob('gluecodium-*.jar'))
+        if len(generator_jars) != 1:
+            raise ValueError(f'expected one Gluecodium generator jar in {self.args.jvm_lib}')
+        expected = file_hashes(TEMPLATES.rglob('*.mustache'), TEMPLATES.parent)
+        with ZipFile(generator_jars[0]) as jar:
+            packaged = {n: digest(jar.read(n)) for n in jar.namelist()
+                        if n.startswith('templates/') and n.endswith('.mustache')}
+        compare('JVM jar templates', expected, packaged)
+        return expected
+
+    def native(self, sources, main, common, options=None, name_rules=None, **kwargs):
+        inputs = [flag for source in sources for flag in ('--input', source)]
+        options = ['--options', options] if options is not None else []
+        rules = ['--kotlin-name-rules', name_rules] if name_rules is not None else []
+        return self.run(self.args.binary, 'compile-android-kotlin', *inputs, '--templates', TEMPLATES,
+                        '--output', main, '--common-output', common, *options, *rules, **kwargs)
+
+    def reference(self, sources, main, common, options, name_rules=None):
+        custom = []
+        for key, flag in [('kotlin_base_package', '-kotlinpackage'),
+                          ('kotlin_internal_package', '-kotlinintpackage'),
+                          ('cpp_root_namespace', '-cppnamespace'),
+                          ('cpp_internal_namespace', '-intnamespace')]:
+            if key in options:
+                custom.extend([flag, '.'.join(options[key])])
+        if 'copyright_header' in options:
+            copyright_file = main.parent / 'copyright.txt'
+            copyright_file.write_text(options['copyright_header'], encoding='utf-8')
+            custom.extend(['-copyright', copyright_file])
+        if name_rules is not None:
+            custom.extend(['-kotlinnamerules', name_rules])
+        inputs = [flag for source in sources for flag in ('-input', source)]
+        self.run(self.java, f'-Duser.home={self.work}', '-cp', f'{self.args.jvm_lib}/*',
+                 'com.here.gluecodium.Gluecodium', *inputs, '-generators', 'cpp,android-kotlin',
+                 '-output', main, '-commonoutput', common, *custom)
+
+    def compare_generation(self, folder, sources, options, name_rules=None):
+        option_file = folder / 'options.json'
+        option_file.write_text(json.dumps(options), encoding='utf-8')
+        jvm = (folder / 'jvm-main', folder / 'jvm-common')
+        native = (folder / 'native-main', folder / 'native-common')
+        self.reference(sources, *jvm, options, name_rules)
+        self.native(sources, *native, option_file if options != DEFAULT_OPTIONS else None, name_rules)
+        files = {}
+        for kind, expected, actual in zip(('MAIN', 'COMMON'), jvm, native):
+            files[kind] = manifest(expected)
+            compare(f'{folder.name} {kind}', files[kind], manifest(actual))
+        return files, jvm, native
+
+    def compile_kotlin(self, classes, sources, dependencies=(), **kwargs):
+        classpath = os.pathsep.join(map(str, (self.stdlib, self.android_jar, *dependencies)))
+        return self.run(*self.kotlinc, '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath',
+                        classpath, '-d', classes, *sources, **kwargs)
+
+    def run_robolectric(self, classes, library_property, test_classes, expected_count):
+        classpath = os.pathsep.join(map(str, (classes, self.stdlib, *self.robolectric_jars)))
+        output = self.run(self.java, '-Xcheck:jni', '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                          '-Drobolectric.offline=true',
+                          f'-Drobolectric.dependency.dir={self.args.robolectric_sdk_jars}',
+                          library_property, '-cp', classpath, 'org.junit.runner.JUnitCore', *test_classes)
+        suffix = 'test' if expected_count == 1 else 'tests'
+        if f'OK ({expected_count} {suffix})' not in output.splitlines():
+            raise ValueError(f'unexpected Robolectric result: {output!r}')
+        return output.strip()
+
+    def build_native(self, output, main, common, sources, required_symbols, flags=()):
+        native_flags = ['-std=c++17', '-shared', '-fPIC', '-pthread', '-Wl,--no-undefined',
+                        *(f'-I{directory / include}' for directory in (main, common)
+                          for include in ('cpp/include', 'android-kotlin/jni')),
+                        *flags, *sources]
+        host_library = output / 'libprobe.so'
+        self.run(self.args.cxx, *native_flags, f'-I{self.args.java_home / "include"}',
+                 f'-I{self.args.java_home / "include/linux"}', '-o', host_library)
+        android_results = {}
+        if required_symbols:
+            for target, architecture in ARCHITECTURES.items():
+                library = output / f'libprobe-{target}.so'
+                self.run(self.ndk_bin / f'{target}-clang++', *native_flags, '-o', library)
+                elf_header = self.run(self.ndk_bin / 'llvm-readelf', '-h', library)
+                symbols = set(self.run(self.ndk_bin / 'llvm-nm', '-D', '--defined-only', library).split())
+                if architecture not in elf_header or not {'JNI_OnLoad', *required_symbols} <= symbols:
+                    raise ValueError(f'wrong Android architecture or missing generated JNI exports in {library}')
+                android_results[target] = {'architecture': architecture, 'sha256': digest(library.read_bytes())}
+        return host_library, android_results
+
+    def build_consumer(self, output, main, common, kotlin_name, cpp_name, pair_name, pair_type, android):
+        output.mkdir()
+        kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
+        implementation = sorted(p for directory in (main, common) for p in directory.rglob('*.cpp'))
+        if len(kotlin) != 4 or len(implementation) != 19:
+            raise ValueError(f'expected 4 Kotlin files and 19 C++/JNI translation units in {output}')
+        kotlin_consumer = output / 'Consumer.kt'
+        kotlin_consumer.write_text(
+            (HERE / 'Consumer.kt').read_text(encoding='utf-8')
+            .replace('com.example.sample.binding.ScalarProbe', kotlin_name)
+            .replace('Api.combine(', f'Api.{pair_name}('), encoding='utf-8')
+        classes = output / 'classes'
+        self.compile_kotlin(classes, [*kotlin, kotlin_consumer])
+        descriptors = self.run(self.javap, '-classpath', classes, '-s', kotlin_name)
+        cpp_pair_name = {'combine': 'combine', 'mergePair': 'merge_pair'}[pair_name]
+        flags = [f'-DORACLE_API_HEADER="{"/".join(cpp_name)}.h"',
+                 f'-DORACLE_API_CLASS={"::".join(cpp_name)}', f'-DORACLE_PAIR_TYPE={pair_type}',
+                 f'-DORACLE_PAIR_NAME={cpp_pair_name}']
+        prefix = f'Java_{kotlin_name.replace(".", "_")}_'
+        required_symbols = {prefix + 'retrieve', prefix + 'store__J', prefix + 'store__Z',
+                            *(prefix + 'dispatchProbe__' + suffix for suffix in OVERLOAD_SUFFIXES)}
+        host_library, android_results = self.build_native(
+            output, main, common, [*implementation, HERE / 'consumer.cpp'], required_symbols if android else (), flags)
+        round_trip = self.run(self.java, '-Xcheck:jni', '-cp', f'{classes}:{self.stdlib}',
+                              'ConsumerKt', host_library)
+        if round_trip.strip() != 'Kotlin/JNI round trip passed':
+            raise ValueError(f'unexpected host JVM result: {round_trip!r}')
+        return {'kotlin_and_cpp_inputs': [str(p) for p in [*kotlin, *implementation]],
+                'javap': descriptors, 'host_round_trip': round_trip.strip(), 'android': android_results}
+
+    def positive(self, case, source_contents, options, kotlin_name, cpp_name, pair_name, pair_type):
+        folder = self.work / case
+        folder.mkdir()
+        source = folder / (cpp_name[-1] + '.lime')
+        source.write_text(source_contents, encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], options)
+        for kind, count in [('MAIN', 5), ('COMMON', 33)]:
+            if sum(path.startswith('android-kotlin/') for path in files[kind]) != count:
+                raise ValueError(f'{case} {kind} reference Android/Kotlin inventory size changed')
+        if sum(len(paths) for paths in files.values()) != 58:
+            raise ValueError(f'{case} combined JVM inventory size changed')
+        # Verify the ordinary single-root CLI path on an isolated working directory and empty PATH.
+        if case == 'default':
+            flat = folder / 'flat'
+            self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                     '--output', flat, cwd=folder, env={'PATH': ''})
+            compare('flat CLI output', files['MAIN'] | files['COMMON'], manifest(flat))
+        reference = self.build_consumer(folder / 'jvm-build', *jvm,
+                                        kotlin_name, cpp_name, pair_name, pair_type, android=False)
+        native_build = self.build_consumer(folder / 'native-build', *native,
+                                           kotlin_name, cpp_name, pair_name, pair_type, android=True)
+        if reference['javap'] != native_build['javap']:
+            raise ValueError(f'{case} JVM signature mismatch')
+        print(f'{case}: all 58 files match, Kotlin/JNI host calls pass, arm64 and x86_64 Android links pass', flush=True)
+        return {'inputs': manifest_inputs(folder), 'outputs': files, 'reference': reference, 'native': native_build}
+
+    def repeated_inputs(self, original):
+        folder = self.work / 'multiple'
+        folder.mkdir()
+        first, second = folder / 'ScalarProbe.lime', folder / 'Marker.lime'
+        first.write_text(original.replace('dispatch_probe(value: Double)', 'moved_dispatch(value: Double)'),
+                         encoding='utf-8')
+        second.write_text('package sample.other\nclass Marker { static fun dispatchProbe(): Boolean }\n', encoding='utf-8')
+        files, _, _ = self.compare_generation(folder, [first, second], DEFAULT_OPTIONS)
+        if 'android-kotlin/com/example/sample/other/Marker.kt' not in files['MAIN']:
+            raise ValueError('the second input produced no Kotlin API')
+        print(f'multiple inputs: all {sum(len(paths) for paths in files.values())} files match', flush=True)
+        return {'inputs': manifest_inputs(folder), 'outputs': files}
+
+    def same_native_base_package(self, original):
+        folder = self.work / 'same-native-base-package'
+        folder.mkdir()
+        source = folder / 'ScalarProbe.lime'
+        source.write_text(original, encoding='utf-8')
+        options = {**DEFAULT_OPTIONS, 'kotlin_internal_package': ['sample', 'binding']}
+        files, _, _ = self.compare_generation(folder, [source], options)
+        print('class and NativeBase in the same package: all files match', flush=True)
+        return {'inputs': manifest_inputs(folder), 'outputs': files}
+
+    def documentation(self):
+        folder = self.work / 'documentation'
+        folder.mkdir()
+        original = '''package sample.documentation
+
+// Describes scalar operations.
+//
+// The operations are independent.
+class Documented {
+    // Returns a scalar.
+    // Use a positive input.
+    // @param[left_value] First argument.
+    //   Continued parameter prose.
+    // @return The result.
+    static fun choose(left_value: Int): Int
+
+    // @return The selected value.
+    static fun choose(value: Double): Double
+
+    // @param[value] Value to store.
+    static fun store(value: Long): Void
+
+    static fun echo(
+        /*
+           Input value.
+           Accepts a signed integer.
+        */ value: Int
+    ): /* Output value. */ Int
+}
+'''
+        outputs = {}
+        for name, content in [('original', original),
+                              ('updated', original.replace('First argument.', 'Input argument.')),
+                              ('crlf', original.replace('\n', '\r\n'))]:
+            case = folder / name
+            case.mkdir()
+            source = case / 'Documented.lime'
+            source.write_text(content, encoding='utf-8')
+            files, _, _ = self.compare_generation(case, [source], DEFAULT_OPTIONS)
+            outputs[name] = {'inputs': manifest_inputs(case), 'outputs': files}
+        for source_set in ('MAIN', 'COMMON'):
+            compare(f'CRLF {source_set}', outputs['original']['outputs'][source_set], outputs['crlf']['outputs'][source_set])
+        kotlin = 'android-kotlin/com/example/sample/documentation/Documented.kt'
+        cpp = 'cpp/include/sample/documentation/Documented.h'
+        for path in (kotlin, cpp):
+            if outputs['original']['outputs']['MAIN'][path] == outputs['updated']['outputs']['MAIN'][path]:
+                raise ValueError(f'the documentation mutation produced no output change in {path}')
+        print('documentation: all three whole output trees match the JVM, including prose and line-ending changes', flush=True)
+        return outputs
+
+    def property_documentation(self):
+        folder = self.work / 'static-property-documentation'
+        folder.mkdir()
+        source = HERE / 'PropertyDocs.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        kotlin = 'android-kotlin/com/example/sample/propdocs/PropertyDocs.kt'
+        header = 'cpp/include/sample/propdocs/PropertyDocs.h'
+        value_text = 'Count kept by the native object.'
+        additional_text = 'Read or update the count with either accessor.'
+        kotlin_source = (native[0] / kotlin).read_text(encoding='utf-8')
+        cpp_source = (native[0] / header).read_text(encoding='utf-8')
+        for line in (f'@return {value_text}', f'@param value {value_text}', 'Reads the current count.',
+                     'Updates the current count.', 'Reads the current update flag.',
+                     'Changes the update flag.', '         *\n         * @return Fixed offset for each update.'):
+            if line not in kotlin_source:
+                raise ValueError(f'Kotlin accessor documentation did not include {line!r}')
+        if cpp_source.count(additional_text) != 2 or additional_text in kotlin_source:
+            raise ValueError('unexpected additional property description placement')
+
+        variants = {}
+        for name, changed in (
+            ('crlf', original.replace('\n', '\r\n')),
+            ('value', original.replace(value_text, 'Current count stored by the native object.')),
+            ('accessors', original.replace('Reads the current count.', 'Reports the current count.')
+                                  .replace('Updates the current count.', 'Changes the current count.')),
+            ('description', original.replace(additional_text, 'Both accessors use the current count.')),
+            ('parameter-rules', original),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_bytes(changed.encode('utf-8'))
+            rules = None
+            if name == 'parameter-rules':
+                rules = case / 'kotlin.properties'
+                rules.write_text('parameter.prefix=next\n', encoding='ascii')
+            outputs, _, output = self.compare_generation(case, [lime], DEFAULT_OPTIONS, rules)
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+            if name == 'parameter-rules':
+                code = (output[0] / kotlin).read_text(encoding='utf-8')
+                if f'@param nextValue {value_text}' not in code or 'fun write_enabled(nextValue: Boolean)' not in code:
+                    raise ValueError('Kotlin setter documentation did not use the emitted parameter name')
+            else:
+                expected_changes = {'crlf': set(), 'value': {kotlin, header},
+                                    'accessors': {kotlin, header}, 'description': {header}}
+                for source_set in ('MAIN', 'COMMON'):
+                    changed_paths = {path for path in files[source_set].keys() | outputs[source_set].keys()
+                                     if files[source_set].get(path) != outputs[source_set].get(path)}
+                    if changed_paths != (expected_changes[name] if source_set == 'MAIN' else set()):
+                        raise ValueError(f'Unexpected changes from property documentation {name}: {changed_paths}')
+
+        prefix = 'Java_com_example_sample_propdocs_PropertyDocs_'
+        exports = {prefix + name for name in ('getCount', 'setCount', 'read_1enabled', 'write_1enabled',
+                                              'getFixedOffset', 'getIndex', 'setIndex')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'PropertyDocsConsumer.kt',
+                                       HERE / 'property_docs.cpp', exports)
+        print('property documentation: all six output trees match, JNI calls pass, and both Android links pass',
+              flush=True)
+        return {'outputs': files, 'variants': variants, **runtime}
+
+    def platform_documentation(self):
+        folder = self.work / 'platform-documentation'
+        folder.mkdir()
+        source = HERE / 'PlatformDocs.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        kotlin = 'android-kotlin/com/example/sample/platformdocs/PlatformDocs.kt'
+        header = 'cpp/include/sample/platformdocs/PlatformDocs.h'
+        kotlin_source = (native[0] / kotlin).read_text(encoding='utf-8')
+        cpp_source = (native[0] / header).read_text(encoding='utf-8')
+        for line in ('Operates on a JVM value.', 'Shared by both targets.', 'JVM initial count.',
+                     '@param source_value The Kotlin input.', '@return The Kotlin result.',
+                     'Only Kotlin documents this function.', '@param value The update flag.',
+                     '@return A stored index.'):
+            if line not in kotlin_source:
+                raise ValueError(f'Kotlin platform documentation did not include {line!r}')
+        if not {'* @param wide_value', '* @return'} <= {line.strip() for line in kotlin_source.splitlines()}:
+            raise ValueError('Kotlin did not preserve bare documentation tags for nonselected text')
+        for line in ('Operates on a native value.', 'Shared by both targets.', 'Native initial count.',
+                     'Only Cpp documents this function.', 'The fixed native count.', 'A stored native index.'):
+            if line not in cpp_source:
+                raise ValueError(f'C++ platform documentation did not include {line!r}')
+        if cpp_source.count('Native additional description.') != 2 or any(
+            text in kotlin_source for text in ('Only Cpp documents this function.', 'The fixed native count.',
+                                               'Kotlin additional description.', 'Native additional description.')
+        ):
+            raise ValueError('unexpected platform selection for accessor and Cpp-only documentation')
+        if any(text in kotlin_source or text in cpp_source for text in ('Describes a Java value.', 'The Swift result.',
+                                                                        'Visible to Dart.')):
+            raise ValueError('a nonselected platform description entered the output')
+
+        variants = {}
+        for name, changed, expected_main_changes in (
+            ('crlf', original.replace('\n', '\r\n'), set()),
+            ('kotlin', original.replace('Round trips the JVM value.', 'Reads back the JVM value.'), {kotlin}),
+            ('cpp', original.replace('Native additional description.', 'Native accessor explanation.'), {header}),
+            ('ignored', original.replace('Describes a Java value.', 'Describes a Java model.')
+                                .replace('Visible to Dart.', 'Visible to Dart callers.'), set()),
+            ('parameter-rules', original, set()),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_bytes(changed.encode('utf-8'))
+            rules = None
+            if name == 'parameter-rules':
+                rules = case / 'kotlin.properties'
+                rules.write_text('parameter.prefix=next\n', encoding='ascii')
+            outputs, _, output = self.compare_generation(case, [lime], DEFAULT_OPTIONS, rules)
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+            if rules:
+                for source_set in ('MAIN', 'COMMON'):
+                    compare(f'platform documentation rules C++ {source_set}',
+                            {p: v for p, v in files[source_set].items() if p.startswith('cpp/')},
+                            {p: v for p, v in outputs[source_set].items() if p.startswith('cpp/')})
+                code = (output[0] / kotlin).read_text(encoding='utf-8')
+                if '@param nextValue The update flag.' not in code or 'fun write_index(nextValue: Int)' not in code:
+                    raise ValueError('platform documentation did not use the emitted setter parameter name')
+            else:
+                for source_set in ('MAIN', 'COMMON'):
+                    changed_paths = {path for path in files[source_set].keys() | outputs[source_set].keys()
+                                     if files[source_set].get(path) != outputs[source_set].get(path)}
+                    if changed_paths != (expected_main_changes if source_set == 'MAIN' else set()):
+                        raise ValueError(f'unexpected changes from platform documentation {name}: {changed_paths}')
+
+        prefix = 'Java_com_example_sample_platformdocs_PlatformDocs_'
+        exports = {prefix + name for name in ('read_1value__I', 'read_1value__J', 'kotlinOnly', 'cppOnly',
+                                              'ignoredOnly', 'isEnabled', 'setEnabled', 'getFixed',
+                                              'read_1index', 'write_1index')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'PlatformDocsConsumer.kt',
+                                       HERE / 'platform_docs.cpp', exports)
+        print('platform documentation: all six output trees match, JNI calls pass, and both Android links pass',
+              flush=True)
+        return {'outputs': files, 'variants': variants, **runtime}
+
+    def inline_documentation(self):
+        folder = self.work / 'inline-documentation'
+        folder.mkdir()
+        source = HERE / 'InlineDocs.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        kotlin = 'android-kotlin/com/example/sample/inlinedocs/InlineDocs.kt'
+        header = 'cpp/include/sample/inlinedocs/InlineDocs.h'
+        kotlin_source = (native[0] / kotlin).read_text(encoding='utf-8')
+        cpp_source = (native[0] / header).read_text(encoding='utf-8')
+        shared = ('*emphasis*, _emphasis_, **strong**, __strong__, and `an identifier`.',
+                  '` two spaces  `, `a*b`, and `null`', 'Continue with *formatted* prose.',
+                  'Reads `count`.', 'Updates `count`.', 'Returns a **fixed** flag.', 'The `DEFAULT` constant.')
+        for line in shared:
+            if line not in kotlin_source or line not in cpp_source:
+                raise ValueError(f'generated documentation did not preserve {line!r}')
+        if ('@param input_value Pass `max_value` and **keep** the **result**.' not in kotlin_source
+                or '@return The _selected_ value.' not in kotlin_source
+                or '* @param input' not in {line.strip() for line in kotlin_source.splitlines()}
+                or 'Kotlin **value**.' not in kotlin_source or 'C++ **value**.' not in cpp_source):
+            raise ValueError('inline Markdown did not follow Kotlin names and platform selection')
+        if ('Two *documented* accessors.' in kotlin_source or cpp_source.count('Two *documented* accessors.') != 2
+                or any(text in kotlin_source or text in cpp_source for text in ('Java *value*.', 'ignored_name',
+                                                                                '**Dart** prose.'))):
+            raise ValueError('unexpected placement of inline documentation')
+
+        variants = {}
+        for name, changed, expected_main_changes in (
+            ('crlf', original.replace('\n', '\r\n'), set()),
+            ('common', original.replace('*emphasis*', '*edited emphasis*'), {kotlin, header}),
+            ('kotlin', original.replace('Kotlin **value**.', 'Kotlin **result**.'), {kotlin}),
+            ('cpp', original.replace('C++ **value**.', 'C++ **result**.'), {header}),
+            ('ignored', original.replace('Java *value*.', 'Java *result*.'), set()),
+            ('parameter-rules', original, set()),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_bytes(changed.encode('utf-8'))
+            rules = None
+            if name == 'parameter-rules':
+                rules = case / 'kotlin.properties'
+                rules.write_text('parameter.prefix=next\n', encoding='ascii')
+            outputs, _, output = self.compare_generation(case, [lime], DEFAULT_OPTIONS, rules)
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+            if rules:
+                code = (output[0] / kotlin).read_text(encoding='utf-8')
+                if '@param nextValue A **mutable** value.' not in code or 'fun setCount(nextValue: Int)' not in code:
+                    raise ValueError('inline setter documentation did not use the emitted parameter name')
+            else:
+                for source_set in ('MAIN', 'COMMON'):
+                    changed_paths = {path for path in files[source_set].keys() | outputs[source_set].keys()
+                                     if files[source_set].get(path) != outputs[source_set].get(path)}
+                    if changed_paths != (expected_main_changes if source_set == 'MAIN' else set()):
+                        raise ValueError(f'unexpected changes from inline documentation {name}: {changed_paths}')
+
+        prefix = 'Java_com_example_sample_inlinedocs_InlineDocs_'
+        exports = {prefix + name for name in ('evaluate', 'decode', 'ignoredOnly', 'getCount', 'setCount',
+                                              'isReady', 'setReady', 'read_1fixed')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'InlineDocsConsumer.kt',
+                                       HERE / 'inline_docs.cpp', exports)
+        print('inline documentation: all seven output trees match, JNI calls pass, and both Android links pass',
+              flush=True)
+        return {'outputs': files, 'variants': variants, **runtime}
+
+    def string_methods(self):
+        folder = self.work / 'string-methods'
+        folder.mkdir()
+        source = HERE / 'StringProbe.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        kotlin = 'android-kotlin/com/example/sample/strings/StringProbe.kt'
+        header = 'cpp/include/sample/strings/StringProbe.h'
+        jni = 'android-kotlin/jni/com_example_sample_strings_StringProbe.cpp'
+        prefix = 'Java_com_example_sample_strings_StringProbe_'
+        exports = {prefix + name for name in ('relay_1value__', 'relay_1value__I',
+                                              'relay_1value__Ljava_lang_String_2', 'relay_1value__Ljava_lang_String_2I',
+                                              'relay_1value__ILjava_lang_String_2', 'modifiedUtf8Size', 'fromModifiedUtf8',
+                                              'consume', 'received', 'joined', 'getCalls', 'setCalls')}
+        code = (native[0] / kotlin).read_text(encoding='utf-8')
+        if '@param source_text Text to pass through JNI.' not in code or 'fun relay_value(source_text: String)' not in code:
+            raise ValueError('String parameter naming and documentation disagree')
+        native_jni = (native[0] / jni).read_text(encoding='utf-8')
+        for expected in (*sorted(exports), '#include "ArrayConversionUtils.h"', 'make_non_releasing_ref(jsource_text)',
+                         'TypeId<::std::string>{}', 'convert_to_jni(_jenv, _result).release()'):
+            if expected not in native_jni:
+                raise ValueError(f'String JNI implementation did not include {expected!r}')
+
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('String flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+
+        variants = {}
+        for name, text, options in (
+            ('type', original.replace('modified_utf8_size(input: String)', 'modified_utf8_size(input: Long)'), DEFAULT_OPTIONS),
+            ('declaration', original.replace('static fun joined(', 'static fun merge('), DEFAULT_OPTIONS),
+            ('parameter', original.replace('@param[input]', '@param[payload]')
+                                  .replace('input: String): String', 'payload: String): String'), DEFAULT_OPTIONS),
+            ('alias', original.replace('"source_text"', '"text_value"').replace('"relay_value"', '"relay_renamed"'), DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS),
+            ('rules', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_text(text, encoding='utf-8')
+            rules = None
+            if name == 'rules':
+                rules = case / 'kotlin.properties'
+                rules.write_text('parameter.prefix=next\nmethod.prefix=call\n', encoding='ascii')
+            outputs, _, output = self.compare_generation(case, [lime], options, rules)
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+            if name in ('alias', 'rules'):
+                for source_set in ('MAIN', 'COMMON'):
+                    compare(f'String {name} C++ {source_set}',
+                            {p: v for p, v in files[source_set].items() if p.startswith('cpp/')},
+                            {p: v for p, v in outputs[source_set].items() if p.startswith('cpp/')})
+                if all(outputs['MAIN'][path] == files['MAIN'][path] for path in (kotlin, jni)):
+                    raise ValueError(f'String {name} did not change Kotlin/JNI output')
+            elif name != 'custom' and outputs['MAIN'][header] == files['MAIN'][header]:
+                raise ValueError(f'String {name} did not change the C++ header')
+            if name == 'rules':
+                configured = (output[0] / kotlin).read_text(encoding='utf-8')
+                for expected in ('fun relay_value(source_text: String)', 'fun callConsume(nextInput: String)',
+                                 'fun callJoined(nextLeft: String, nextRight: String, string: Int)'):
+                    if expected not in configured:
+                        raise ValueError(f'String naming rules did not emit {expected!r}')
+
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'StringProbeConsumer.kt',
+                                       HERE / 'string_probe.cpp', exports)
+        shadow = folder / 'jni-shadow'
+        shadow.mkdir()
+        shadow_source = shadow / 'StringShadow.lime'
+        shadow_source.write_text('''package sample.strings
+class StringShadow {
+    static fun use_name(@Kotlin("string") prefix: Int, text: String): String
+}
+''', encoding='utf-8')
+        main, common = shadow / 'main', shadow / 'common'
+        self.reference([shadow_source], main, common, DEFAULT_OPTIONS)
+        shadow_header = main / 'android-kotlin/jni/com_example_sample_strings_StringShadow.h'
+        shadow_diagnostic = self.run(
+            self.args.cxx, '-std=c++17', '-x', 'c++', '-fsyntax-only',
+            f'-I{self.args.java_home / "include"}', f'-I{self.args.java_home / "include/linux"}',
+            shadow_header, failure='jstring.*not a type|unknown type name.*jstring').strip()
+        print('String methods: all seven output trees match, modified UTF-8 calls pass, and both Android links pass',
+              flush=True)
+        return {'outputs': files, 'variants': variants,
+                'shadowed_jstring': {'inputs': file_hashes([shadow_source], folder),
+                                     'header_sha256': digest(shadow_header.read_bytes()),
+                                     'diagnostic': shadow_diagnostic}, **runtime}
+
+    def blob_methods(self):
+        folder = self.work / 'blob-methods'
+        folder.mkdir()
+        source = HERE / 'BlobProbe.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        kotlin = 'android-kotlin/com/example/sample/blobs/BlobProbe.kt'
+        header = 'cpp/include/sample/blobs/BlobProbe.h'
+        jni = 'android-kotlin/jni/com_example_sample_blobs_BlobProbe.cpp'
+        prefix = 'Java_com_example_sample_blobs_BlobProbe_'
+        exports = {prefix + name for name in ('relay_1value__', 'relay_1value__I', 'relay_1value___3B',
+                                              'relay_1value___3BI', 'relay_1value__I_3B',
+                                              'relay_1value__Ljava_lang_String_2', 'joined', 'byteCount',
+                                              'rewrite', 'consume', 'received', 'nullNative', 'getCalls', 'setCalls')}
+        code = (native[0] / kotlin).read_text(encoding='utf-8')
+        if ('@param source_bytes Bytes to pass through JNI.' not in code
+                or 'fun relay_value(source_bytes: ByteArray)' not in code):
+            raise ValueError('Blob parameter naming and documentation disagree')
+        native_jni = (native[0] / jni).read_text(encoding='utf-8')
+        for expected in (*sorted(exports), '#include "ArrayConversionUtils.h"', 'make_non_releasing_ref(jsource_bytes)',
+                         'TypeId<::std::shared_ptr< ::std::vector< uint8_t > >>{}',
+                         'convert_to_jni(_jenv, _result).release()'):
+            if expected not in native_jni:
+                raise ValueError(f'Blob JNI implementation did not include {expected!r}')
+
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('Blob flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+
+        variants = {}
+        for name, text, options in (
+            ('type', original.replace('byte_count(input: Blob)', 'byte_count(input: Int)'), DEFAULT_OPTIONS),
+            ('declaration', original.replace('static fun joined(', 'static fun merge('), DEFAULT_OPTIONS),
+            ('parameter', original.replace('@param[input]', '@param[payload]')
+                                  .replace('@Kotlin("source_bytes") input:', '@Kotlin("source_bytes") payload:'),
+             DEFAULT_OPTIONS),
+            ('alias', original.replace('"source_bytes"', '"binary_value"').replace('"relay_value"', '"relay_renamed"'),
+             DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS),
+            ('rules', original, DEFAULT_OPTIONS),
+            ('other-package', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_text(text, encoding='utf-8')
+            sources = [lime]
+            rules = None
+            if name == 'rules':
+                rules = case / 'kotlin.properties'
+                rules.write_text('parameter.prefix=next\nmethod.prefix=call\n', encoding='ascii')
+            if name == 'other-package':
+                other = case / 'OtherBytes.lime'
+                other.write_text('package sample.separate\n@Kotlin("ByteArray") class OtherBytes {}\n', encoding='utf-8')
+                sources.append(other)
+            outputs, _, output = self.compare_generation(case, sources, options, rules)
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+            if name in ('alias', 'rules'):
+                for source_set in ('MAIN', 'COMMON'):
+                    compare(f'Blob {name} C++ {source_set}',
+                            {p: v for p, v in files[source_set].items() if p.startswith('cpp/')},
+                            {p: v for p, v in outputs[source_set].items() if p.startswith('cpp/')})
+                if all(outputs['MAIN'][path] == files['MAIN'][path] for path in (kotlin, jni)):
+                    raise ValueError(f'Blob {name} did not change Kotlin/JNI output')
+            elif name in ('type', 'declaration', 'parameter') and outputs['MAIN'][header] == files['MAIN'][header]:
+                raise ValueError(f'Blob {name} did not change the C++ header')
+            elif name == 'other-package':
+                if ('android-kotlin/com/example/sample/separate/ByteArray.kt' not in outputs['MAIN']
+                        or any(outputs['MAIN'][path] != files['MAIN'][path] for path in (kotlin, header, jni))):
+                    raise ValueError('a separate ByteArray class affected the Blob bindings')
+            if name == 'rules':
+                configured = (output[0] / kotlin).read_text(encoding='utf-8')
+                for expected in ('fun relay_value(source_bytes: ByteArray)', 'fun callConsume(nextInput: ByteArray)',
+                                 'fun callJoined(nextLeft: ByteArray, nextRight: ByteArray, byteArray: Int)'):
+                    if expected not in configured:
+                        raise ValueError(f'Blob naming rules did not emit {expected!r}')
+
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'BlobProbeConsumer.kt', HERE / 'blob_probe.cpp', exports)
+        for generator in ('jvm', 'native'):
+            classes = folder / f'{generator}-build/classes'
+            descriptors = self.run(self.javap, '-classpath', classes, '-s', 'com.example.sample.blobs.BlobProbe')
+            for expected in ('([B)[B', '([BI)[B', '(I[B)[B', '()[B', '([B)V', '([B[BI)[B',
+                             '(Ljava/lang/String;)Ljava/lang/String;', '(I)I'):
+                if f'descriptor: {expected}\n' not in descriptors:
+                    raise ValueError(f'{generator} Kotlin compiler omitted Blob descriptor {expected!r}')
+            runtime[generator]['javap'] = descriptors.strip()
+
+        shadow = folder / 'shadowed-types'
+        shadow.mkdir()
+        use_blob = shadow / 'UseBlob.lime'
+        use_blob.write_text('''package sample.blobs
+class UseBlob {
+    static fun use_name(@Kotlin("byteArray") position: Int, data: Blob): Blob
+    static fun use_byte(byte: Int, value: Byte): Blob
+}
+''', encoding='utf-8')
+        shadow_class = shadow / 'CustomBytes.lime'
+        shadow_class.write_text('package sample.b_lobs\n@Kotlin("ByteArray") class CustomBytes {}\n', encoding='utf-8')
+        main, common = shadow / 'main', shadow / 'common'
+        self.reference([use_blob, shadow_class], main, common, DEFAULT_OPTIONS)
+        shadow_header = main / 'android-kotlin/jni/com_example_sample_blobs_UseBlob.h'
+        diagnostic = self.run(self.args.cxx, '-std=c++17', '-x', 'c++', '-fsyntax-only',
+                              f'-I{self.args.java_home / "include"}', f'-I{self.args.java_home / "include/linux"}',
+                              shadow_header, failure='jbyteArray.*not a type|unknown type name.*jbyteArray').strip()
+        if not re.search(r'\bjbyte\b.*not a type|unknown type name.*\bjbyte\b', diagnostic):
+            raise ValueError('JVM reference no longer reproduces the scalar JNI typedef shadow')
+        classes = shadow / 'classes'
+        self.compile_kotlin(classes, sorted(p for directory in (main, common) for p in directory.rglob('*.kt')))
+        descriptors = self.run(self.javap, '-classpath', classes, '-s', 'com.example.sample.blobs.UseBlob').strip()
+        if 'descriptor: (ILcom/example/sample/blobs/ByteArray;)Lcom/example/sample/blobs/ByteArray;' not in descriptors:
+            raise ValueError('JVM reference no longer reproduces the local ByteArray type shadow')
+        print('Blob methods: all eight output trees match, copy and lifetime checks pass, and both Android links pass',
+              flush=True)
+        return {'outputs': files, 'variants': variants, 'shadowed_types': {
+            'inputs': file_hashes([use_blob, shadow_class], folder), 'header_sha256': digest(shadow_header.read_bytes()),
+            'jni_diagnostic': diagnostic, 'javap': descriptors,
+        }, **runtime}
+
+    def static_functional(self):
+        folder = self.work / 'static-functional'
+        folder.mkdir()
+        sources = [FUNCTIONAL / 'input/lime' / f'{name}.lime' for name in STATIC_CLASSES]
+        handwritten = [FUNCTIONAL / 'input/src/cpp' / f'{name}.cpp' for name in STATIC_CLASSES]
+        test_package = 'com.here.android.test'
+        test_dir = FUNCTIONAL / 'android-kotlin/src/test/kotlin' / test_package.replace('.', '/')
+        tests = [test_dir / f'{name}Test.kt' for name in STATIC_CLASSES]
+        copyright_file = FUNCTIONAL.parent / 'config/COPYRIGHT'
+        options = {**DEFAULT_OPTIONS,
+                   'kotlin_base_package': ['com', 'here', 'android'],
+                   'kotlin_internal_package': ['lorem', 'ipsum'],
+                   'cpp_internal_namespace': ['lorem_ipsum', 'test'],
+                   'copyright_header': copyright_file.read_text(encoding='utf-8')}
+        test_classes = [f'{test_package}.{name}Test' for name in STATIC_CLASSES]
+        test_count = 47
+        blob_null_lime = FUNCTIONAL / 'input/lime/Blobs.lime'
+        blob_null_cpp = FUNCTIONAL / 'input/src/cpp/Blobs.cpp'
+        blob_null_test = test_dir / 'BlobsTest.kt'
+        test_classes.append(f'{test_package}.BlobsTest')
+        string_test = tests[-2]
+        retained, marker, deferred = string_test.read_bytes().partition(b'    @org.junit.Test\n    fun stringRef() {')
+        if (not marker or retained.count(b'    @org.junit.Test\n') != 4 or b'@org.junit.Test' in deferred
+                or b'CppRefReturnType.stringRef()' not in deferred or not deferred.strip().endswith(b'}\n}')):
+            raise ValueError(f'unexpected deferred String test in {string_test}')
+        projection = folder / 'robolectric-tests' / string_test.name
+        projection.parent.mkdir()
+        projection.write_bytes(retained + b'}\n')
+        blob_dir = folder / 'blob-projection'
+        blob_dir.mkdir()
+
+        def project_blob_tail(original, boundary, last_line, required):
+            retained, marker, deferred = original.read_bytes().partition(boundary)
+            if not marker or not deferred.rstrip().endswith(last_line) or any(t not in deferred for t in required):
+                raise ValueError(f'unexpected deferred Blob members in {original}')
+            projected = blob_dir / original.name
+            projected.write_bytes(retained + last_line + b'\n')
+            return projected
+
+        blob_lime = project_blob_tail(sources[-1], b'    struct StructWithBlob {', b'}',
+                                      (b'static fun reverseBlobInStruct(',))
+        blob_cpp = project_blob_tail(handwritten[-1], b'StaticByteArrayMethods::StructWithBlob\n',
+                                     b'}  // namespace test', (b'StaticByteArrayMethods::reverse_blob_in_struct(',))
+        blob_test = project_blob_tail(tests[-1], b'    @org.junit.Test\n    fun reverseBlobInStruct_smallBlob() {',
+                                      b'}', (b'fun reverseBlobInStruct_emptyBlob()',))
+        if (blob_test.read_bytes().count(b'    @org.junit.Test\n') != 4
+                or tests[-1].read_bytes().count(b'    @org.junit.Test\n') != 6):
+            raise ValueError('Blob projection must retain four tests and omit the two struct tests')
+        # Retain exact upstream BlobNulls declaration, definitions and both test bodies;
+        # omit ArraysByteBuffer, BlobDefaults and their deferred dependencies.
+        def project_between(path, before, start, end, after):
+            data = path.read_bytes()
+            if data.count(start) != 1 or end not in data.split(start, 1)[1]:
+                raise ValueError(f'unexpected BlobNulls projection markers in {path}')
+            head, rest = data.split(start, 1)
+            body, _ = rest.split(end, 1)
+            result = blob_dir / path.name
+            result.write_bytes(head.split(before, 1)[0] + start + body + after)
+            return result
+        null_lime = project_between(blob_null_lime, b'import another.', b'class BlobNulls {', b'}', b'}\n')
+        cpp_data = blob_null_cpp.read_bytes()
+        cpp_marker = b'std::shared_ptr<std::vector<uint8_t>>\nBlobNulls::get_breaking_null()'
+        if cpp_data.count(cpp_marker) != 1 or not cpp_data.rstrip().endswith(b'}'):
+            raise ValueError('unexpected BlobNulls C++ projection markers')
+        null_cpp = blob_dir / blob_null_cpp.name
+        null_cpp.write_bytes(cpp_data.split(b'#include "test/ArraysByteBuffer.h"', 1)[0]
+                             + b'#include "test/BlobNulls.h"\n\nnamespace test {\n'
+                             + cpp_marker + cpp_data.split(cpp_marker, 1)[1])
+        null_test = project_between(blob_null_test, b'    @org.junit.Test\n    fun methodWithByteBuffer_emptyArray()',
+                                    b'    @org.junit.Test\n    fun blobNullsBreakingNull()',
+                                    b'    @org.junit.Test\n    fun blobDefaultsEmpty()', b'}\n')
+        if null_test.read_bytes().count(b'    @org.junit.Test\n') != 2:
+            raise ValueError('BlobNulls projection must retain exactly two tests')
+        active_tests = [*tests[:-2], projection, blob_test, null_test]
+        files, jvm, native = self.compare_generation(folder, [*sources[:-1], blob_lime, null_lime], options)
+        deps = (self.args.junit_jar or self.args.kotlin_lib / 'junit-4.13.2.jar',
+                self.args.hamcrest_jar or self.args.kotlin_lib / 'hamcrest-core-1.3.jar')
+        if not all(dep.is_file() for dep in deps):
+            raise ValueError('provide the JUnit and Hamcrest jars via --junit-jar and --hamcrest-jar')
+        # These tests use Robolectric only to initialize the application and load JNI.
+        # Preserve their method bodies and use the real JUnit runner with direct library loading.
+        robolectric_setup = {
+            'import com.here.android.RobolectricApplication',
+            'import org.junit.runner.RunWith',
+            'import org.robolectric.RobolectricTestRunner',
+            'import org.robolectric.annotation.Config',
+            '@RunWith(RobolectricTestRunner::class)',
+            '@Config(application = RobolectricApplication::class)',
+        }
+        host_tests = []
+        for test in active_tests:
+            lines = test.read_text(encoding='utf-8').splitlines(keepends=True)
+            if {line.strip() for line in lines if line.strip() in robolectric_setup} != robolectric_setup:
+                raise ValueError(f'unexpected Robolectric setup in {test}')
+            adapted = folder / test.name
+            adapted.write_text(''.join(line for line in lines if line.strip() not in robolectric_setup),
+                               encoding='utf-8')
+            host_tests.append(adapted)
+        runner = folder / 'StaticTestRunner.kt'
+        runner.write_text('''fun main(args: Array<String>) {
+    System.load(args.first())
+    org.junit.runner.JUnitCore.main(*args.drop(1).toTypedArray())
+}
+''', encoding='utf-8')
+        robolectric_sources = []
+        if self.robolectric_jars:
+            application = test_dir.parent / 'RobolectricApplication.kt'
+            build_config = folder / 'BuildConfig.kt'
+            build_config.write_text('''package com.here.gluecodium.test.functional
+
+object BuildConfig {
+    val NATIVE_LIB_HOST_DIR: String = System.getProperty("oracle.host.library.dir")
+}
+''', encoding='utf-8')
+            robolectric_sources = [application, build_config]
+        android_exports = {'Java_com_here_android_test_BlobNulls_getBreakingNull',
+                           'Java_com_here_android_test_BlobNulls_getValidNull',
+                           'Java_com_here_android_test_StaticIntMethods_returnNextNumberInt8',
+                           'Java_com_here_android_test_StaticBooleanMethods_returnInvertedBoolean',
+                           'Java_com_here_android_test_StaticFloatDoubleMethods_returnFloat',
+                           'Java_com_here_android_test_StaticStringMethods_returnInputString',
+                           'Java_com_here_android_test_StaticStringMethods_concatenateStrings',
+                           'Java_com_here_android_test_StaticByteArrayMethods_returnInputByteBuffer',
+                           'Java_com_here_android_test_StaticByteArrayMethods_concatenateByteBuffers'}
+        results = {}
+        for label, (main, common) in [('jvm', jvm), ('native', native)]:
+            output = folder / f'{label}-build'
+            output.mkdir()
+            classes = output / 'classes'
+            kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
+            implementation = sorted(p for directory in (main, common) for p in directory.rglob('*.cpp'))
+            self.compile_kotlin(classes, [*kotlin, *host_tests, runner], deps)
+            library, android = self.build_native(output, main, common, [*implementation, *handwritten[:-1], blob_cpp, null_cpp],
+                                                 android_exports if label == 'native' else ())
+            classpath = os.pathsep.join(map(str, (classes, self.stdlib, *deps)))
+            result = self.run(self.java, '-Xcheck:jni', '-cp', classpath, 'StaticTestRunnerKt', library, *test_classes)
+            if not re.search(rf'^OK \({test_count} tests\)$', result, re.MULTILINE):
+                raise ValueError(f'unexpected static functional result: {result!r}')
+            if JNI_DIAGNOSTIC.search(result):
+                raise ValueError(f'unexpected functional JNI diagnostic: {result}')
+            results[label] = {'host_junit_output': result.strip(), 'android': android}
+            if self.robolectric_jars:
+                robolectric_classes = output / 'robolectric-classes'
+                self.compile_kotlin(robolectric_classes, [*kotlin, *active_tests, *robolectric_sources],
+                                    self.robolectric_jars)
+                libraries = output / 'host-libraries'
+                libraries.mkdir()
+                (libraries / library.name).symlink_to(library)
+                results[label]['robolectric'] = self.run_robolectric(
+                    robolectric_classes, f'-Doracle.host.library.dir={libraries}', test_classes, test_count)
+                if JNI_DIAGNOSTIC.search(results[label]['robolectric']):
+                    raise ValueError(f'unexpected functional JNI diagnostic: {results[label]["robolectric"]}')
+        print(f'static functional: all {sum(map(len, files.values()))} files match, {test_count} host JUnit tests '
+              'pass for both generators, and both Android links pass', flush=True)
+        if self.robolectric_jars:
+            print(f'static functional: all {test_count} selected upstream tests pass offline under Robolectric for both generators',
+                  flush=True)
+        return {'upstream_inputs': file_hashes([*sources, *handwritten, *tests, blob_null_lime, blob_null_cpp, blob_null_test, copyright_file], REPO),
+                'host_test_sources': file_hashes([*host_tests, runner], folder),
+                'host_test_count': test_count,
+                'robolectric_sources': {str(p): digest(p.read_bytes()) for p in robolectric_sources},
+                'projected_string_test': file_hashes([projection], folder),
+                'deferred_test': f'{test_package}.StaticStringMethodsTest.stringRef',
+                'projected_blob_sources': file_hashes([blob_lime, blob_cpp, blob_test], folder),
+                'projected_blob_null_sources': file_hashes([null_lime, null_cpp, null_test], folder),
+                'deferred_nullable_suite': 'NullableTest.kt depends on instance and struct APIs',
+                'deferred_blob_tests': [f'{test_package}.StaticByteArrayMethodsTest.reverseBlobInStruct_{name}'
+                                        for name in ('smallBlob', 'emptyBlob')],
+                'options_sha256': digest((folder / 'options.json').read_bytes()),
+                'junit_libraries': {p.name: digest(p.read_bytes()) for p in deps},
+                'outputs': files, **results}
+
+    def static_members(self):
+        folder = self.work / 'static-members'
+        folder.mkdir()
+        source = HERE / 'StaticMembers.lime'
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        mutated = folder / 'mutation'
+        mutated.mkdir()
+        changed = mutated / source.name
+        changed.write_text(source.read_text(encoding='utf-8')
+                           .replace('enabled_default: Boolean = true', 'enabled_default: Boolean = false')
+                           .replace('default_count: Int = 17', 'default_count: Int = 23')
+                           .replace('fixed_offset: Long { get }', 'offset_value: Int { get set }'),
+                           encoding='utf-8')
+        mutated_files, _, _ = self.compare_generation(mutated, [changed], DEFAULT_OPTIONS)
+        for class_name in ('StaticMembers', 'ConstantsOnly'):
+            path = f'android-kotlin/com/example/sample/members/{class_name}.kt'
+            if files['MAIN'][path] == mutated_files['MAIN'][path]:
+                raise ValueError(f'the static member mutation did not change {path}')
+        custom = folder / 'custom'
+        custom.mkdir()
+        custom_files, _, _ = self.compare_generation(custom, [source], CUSTOM_OPTIONS)
+        prefix = 'Java_com_example_sample_members_StaticMembers_'
+        exports = {prefix + name for name in ('getCount', 'setCount', 'isIsReady', 'setIsReady', 'getFixedOffset',
+                                              'getThreshold', 'setThreshold', 'getBits', 'setBits', 'isSame')}
+        exports.add('Java_com_example_sample_members_PropertyOnly_getTemperature')
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'StaticMembersConsumer.kt',
+                                       HERE / 'static_members.cpp', exports)
+        print(f'static members: {sum(map(len, files.values()))} files match, property and constant checks pass '
+              'on the host, and both Android links pass', flush=True)
+        return {'outputs': files, 'mutated_inputs': manifest_inputs(mutated), 'mutated_outputs': mutated_files,
+                'custom_inputs': manifest_inputs(custom), 'custom_outputs': custom_files, **runtime}
+
+    def explicit_names(self):
+        folder = self.work / 'explicit-kotlin-names'
+        folder.mkdir()
+        source = HERE / 'NamingProbe.lime'
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        mutated = folder / 'mutation'
+        mutated.mkdir()
+        changed = mutated / source.name
+        changed.write_text(source.read_text(encoding='utf-8')
+                           .replace('Renamed_Api', 'Changed_Api')
+                           .replace('compute_value', 'calculate_value')
+                           .replace('public_arg', 'dividend')
+                           .replace('RenamedValue', 'ChangedValue')
+                           .replace('read_flag', 'fetch_flag'), encoding='utf-8')
+        mutated_files, _, _ = self.compare_generation(mutated, [changed], DEFAULT_OPTIONS)
+        for source_set in ('MAIN', 'COMMON'):
+            expected_cpp = {p: h for p, h in files[source_set].items() if p.startswith('cpp/')}
+            mutated_cpp = {p: h for p, h in mutated_files[source_set].items() if p.startswith('cpp/')}
+            compare(f'name mutation C++ {source_set}', expected_cpp, mutated_cpp)
+        kotlin_prefix = 'android-kotlin/com/example/sample/renames/'
+        if (kotlin_prefix + 'Renamed_Api.kt' not in files['MAIN']
+                or kotlin_prefix + 'Renamed_Api.kt' in mutated_files['MAIN']
+                or kotlin_prefix + 'Changed_Api.kt' not in mutated_files['MAIN']):
+            raise ValueError('Kotlin file paths did not follow the class name mutation')
+        custom = folder / 'custom'
+        custom.mkdir()
+        custom_files, _, _ = self.compare_generation(custom, [source], CUSTOM_OPTIONS)
+        prefix = 'Java_com_example_sample_renames_Renamed_1Api_'
+        exports = {prefix + name for name in ('compute_1value__I', 'compute_1value__D', 'pick_1unsigned',
+                                              'pick_1signed', 'read_1flag', 'write_1flag', 'getCount',
+                                              'setCount', 'disposeNativeHandle')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'NamingConsumer.kt',
+                                       HERE / 'naming_consumer.cpp', exports)
+        print(f'explicit Kotlin names: {sum(map(len, files.values()))} files match, renamed calls pass '
+              'through host JNI, and both Android links pass', flush=True)
+        return {'outputs': files, 'mutated_inputs': manifest_inputs(mutated), 'mutated_outputs': mutated_files,
+                'custom_inputs': manifest_inputs(custom), 'custom_outputs': custom_files, **runtime}
+
+    def kotlin_name_rules(self):
+        folder = self.work / 'kotlin-name-rules'
+        folder.mkdir()
+        upstream = folder / 'upstream'
+        upstream.mkdir()
+        source = HERE / 'StaticMembers.lime'
+        upstream_rules = FUNCTIONAL.parent / 'namerules/input/namerules/kotlin.properties'
+        files, jvm, native = self.compare_generation(upstream, [source], DEFAULT_OPTIONS, upstream_rules)
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--kotlin-name-rules', upstream_rules, '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('Kotlin rules flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+
+        custom_rules = r'''  \
+# A comment ending with an escaped line marker \
+type : lower_snake_case
+type.prefix = bound
+type.suffix = Model
+method = UPPER_SNAKE_CASE
+method : lowerCamelCase
+method.prefix = invoke
+parameter = lower_snake_case
+parameter.prefix = p
+parameter.suffix = \u0065nd
+constant = lowerCamelCase
+constant.suffix = literal
+getter = lower_snake_case
+getter.pre\u0066ix = read\
+  _next
+getter.prefix.boolean =
+getter.suffix = out
+setter = UpperCamelCase
+setter.prefix = write
+setter.suffix = in
+unused.option = ignoré
+'''
+        variants = {}
+        for name, newline in [('custom-cr', '\r'), ('custom-crlf', '\r\n'), ('explicit-aliases', '\n')]:
+            case = folder / name
+            case.mkdir()
+            rules = case / 'kotlin.properties'
+            rules.write_bytes(custom_rules.replace('\n', newline).encode('iso-8859-1'))
+            lime = HERE / 'NamingProbe.lime' if name == 'explicit-aliases' else source
+            generated, _, output = self.compare_generation(case, [lime], DEFAULT_OPTIONS, rules)
+            variants[name] = {'rule_sha256': digest(rules.read_bytes()), 'outputs': generated}
+            if name == 'explicit-aliases':
+                kotlin_file = output[0] / 'android-kotlin/com/example/sample/renames/Renamed_Api.kt'
+                content = kotlin_file.read_text(encoding='utf-8')
+                for declaration in ('val RenamedValue', 'fun compute_value(public_arg: Int)',
+                                    'fun pick_unsigned(p_input_end: Long)', 'fun read_flag()',
+                                    'fun read_next_count_out()', 'fun WriteCountIn('):
+                    if declaration not in content:
+                        raise ValueError(f'Kotlin rule precedence did not emit {declaration!r}')
+            else:
+                for source_set in ('MAIN', 'COMMON'):
+                    expected_cpp = {p: v for p, v in files[source_set].items() if p.startswith('cpp/')}
+                    actual_cpp = {p: v for p, v in generated[source_set].items() if p.startswith('cpp/')}
+                    compare(f'{name} rules C++ {source_set}', expected_cpp, actual_cpp)
+                kotlin_file = output[0] / 'android-kotlin/com/example/sample/members/bound_static_members_model.kt'
+                content = kotlin_file.read_text(encoding='utf-8')
+                for declaration in ('fun _is_ready_out()', 'fun read_next_count_out()',
+                                    'fun invokeIsSame(p_left_end: Int, p_right_end: Int)',
+                                    'val enabledDefaultLiteral'):
+                    if declaration not in content:
+                        raise ValueError(f'custom Kotlin rules did not emit {declaration!r}')
+            if name != 'custom-crlf':
+                kotlin = sorted(path for root in output for path in root.rglob('*.kt'))
+                self.compile_kotlin(case / 'classes', kotlin)
+        for source_set in ('MAIN', 'COMMON'):
+            compare(f'rule line endings {source_set}', variants['custom-cr']['outputs'][source_set],
+                    variants['custom-crlf']['outputs'][source_set])
+
+        consumer = folder / 'StaticMembersConsumer.kt'
+        consumer.write_text((HERE / consumer.name).read_text(encoding='utf-8')
+                            .replace('members.ConstantsOnly', 'members.CONSTANTS_ONLY_XKOTLIN as ConstantsOnly')
+                            .replace('members.PropertyOnly', 'members.PROPERTY_ONLY_XKOTLIN as PropertyOnly')
+                            .replace('members.StaticMembers as Api', 'members.STATIC_MEMBERS_XKOTLIN as Api')
+                            .replace('Api.isSame(', 'Api.is_same('), encoding='utf-8')
+        prefix = 'Java_com_example_sample_members_STATIC_1MEMBERS_1XKOTLIN_'
+        exports = {prefix + name for name in ('getCount', 'setCount', 'isIsReady', 'setIsReady',
+                                              'getFixedOffset', 'getThreshold', 'setThreshold',
+                                              'getBits', 'setBits', 'is_1same')}
+        exports.add('Java_com_example_sample_members_PROPERTY_1ONLY_1XKOTLIN_getTemperature')
+        runtime = self.binding_runtime(folder, jvm, native, consumer, HERE / 'static_members.cpp', exports)
+        print('Kotlin naming rules: all four output trees match, JNI calls pass, and both Android links pass',
+              flush=True)
+        return {'upstream_rules': file_hashes([upstream_rules], REPO),
+                'consumer_sha256': digest(consumer.read_bytes()), 'outputs': files, 'variants': variants,
+                **runtime}
+
+    def quoted_names(self):
+        folder = self.work / 'quoted-identifiers'
+        folder.mkdir()
+        source = HERE / 'QuotedNames.lime'
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+
+        mutated = folder / 'mutation'
+        mutated.mkdir()
+        changed = mutated / source.name
+        changed.write_text(source.read_text(encoding='utf-8')
+                           .replace('`property`', '`property_value`').replace('Int = 7', 'Int = 11'),
+                           encoding='utf-8')
+        rules = mutated / 'kotlin.properties'
+        rules.write_text('type.suffix=Bindings\nmethod=lower_snake_case\nmethod.prefix=call\n'
+                         'parameter.prefix=in\ngetter.prefix=read\n'
+                         'constant=lowerCamelCase\nconstant.suffix=limit\n', encoding='ascii')
+        mutated_files, _, generated = self.compare_generation(mutated, [changed], DEFAULT_OPTIONS, rules)
+        kotlin_file = generated[0] / 'android-kotlin/com/example/sample/quoted/ClassBindings.kt'
+        content = kotlin_file.read_text(encoding='utf-8')
+        for declaration in ('fun do_read(value_arg: Int)', 'fun do_read(value_arg: Long)',
+                            'fun call_throws(inBoolean: Boolean)', 'fun readPropertyValue()',
+                            'val constLimit'):
+            if declaration not in content:
+                raise ValueError(f'quoted name and rule mutation did not emit {declaration!r}')
+        kotlin = sorted(p for directory in generated for p in directory.rglob('*.kt'))
+        self.compile_kotlin(mutated / 'classes', kotlin)
+
+        ordinary = ('package `sample`.`ordinary`\n\nclass `Ordinary` {\n'
+                    '    static fun `compare`(`left`: Int, `right`: Int): Boolean\n}\n')
+        equivalents = {}
+        for spelling, text in [('quoted', ordinary), ('plain', ordinary.replace('`', ''))]:
+            case = folder / spelling
+            case.mkdir()
+            lime = case / 'Ordinary.lime'
+            lime.write_text(text, encoding='utf-8')
+            outputs, _, _ = self.compare_generation(case, [lime], DEFAULT_OPTIONS)
+            equivalents[spelling] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+        for source_set in ('MAIN', 'COMMON'):
+            compare(f'ordinary quoted and plain {source_set}', equivalents['quoted']['outputs'][source_set],
+                    equivalents['plain']['outputs'][source_set])
+
+        prefix = 'Java_com_example_sample_quoted_Class_'
+        exports = {prefix + name for name in ('do_1read__I', 'do_1read__J', 'throws', 'getProperty',
+                                              'setProperty', 'disposeNativeHandle')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'QuotedNamesConsumer.kt',
+                                       HERE / 'quoted_names.cpp', exports)
+        print('quoted identifiers: all four output trees match, JNI calls pass, and both Android links pass',
+              flush=True)
+        return {'outputs': files, 'mutated_inputs': manifest_inputs(mutated), 'mutated_outputs': mutated_files,
+                'equivalents': equivalents, **runtime}
+
+    def binding_runtime(self, folder, jvm, native, consumer, handwritten_source, exports, warnings=None):
+        robolectric_sources = []
+        if self.robolectric_jars:
+            runner = folder / 'BindingRobolectricTest.kt'
+            runner.write_text('''import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class BindingRobolectricTest {
+    @Test fun bindingsThroughJni() {
+        verifyBindings(System.getProperty("oracle.host.library"))
+    }
+}
+''', encoding='utf-8')
+            robolectric_sources.append(runner)
+        results = {}
+        for label, (main, common) in [('jvm', jvm), ('native', native)]:
+            output = folder / f'{label}-build'
+            output.mkdir()
+            classes = output / 'classes'
+            kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
+            implementation = sorted(p for directory in (main, common) for p in directory.rglob('*.cpp'))
+            self.compile_kotlin(classes, [*kotlin, consumer, *robolectric_sources],
+                                self.robolectric_jars)
+            library, android = self.build_native(output, main, common, [*implementation, handwritten_source],
+                                                 exports if label == 'native' else ())
+            outcome = self.run(self.java, '-Xcheck:jni', '-cp', f'{classes}:{self.stdlib}',
+                               f'{consumer.stem}Kt', library).strip()
+            if (not warnings and outcome != 'Kotlin/JNI binding checks passed') or (warnings and 'Kotlin/JNI binding checks passed' not in outcome.splitlines()):
+                raise ValueError(f'unexpected binding result for {folder.name}: {outcome!r}')
+            result = {'host_jni': outcome, 'android': android}
+            if warnings:
+                result['host_warning_fingerprint'] = warnings(outcome)
+            if self.robolectric_jars:
+                result['robolectric'] = self.run_robolectric(
+                    classes, f'-Doracle.host.library={library}', ['BindingRobolectricTest'], 1)
+                if warnings:
+                    result['robolectric_warning_fingerprint'] = warnings(result['robolectric'])
+            results[label] = result
+        if warnings:
+            compare('host warning fingerprints', results['jvm']['host_warning_fingerprint'], results['native']['host_warning_fingerprint'])
+            if self.robolectric_jars:
+                compare('Robolectric warning fingerprints', results['jvm']['robolectric_warning_fingerprint'], results['native']['robolectric_warning_fingerprint'])
+        if self.robolectric_jars:
+            print(f'{folder.name}: offline Robolectric passes against both generators', flush=True)
+        return {'robolectric_runner': file_hashes(robolectric_sources, folder), **results}
+
+    def nullable_warnings(self, output):
+        # CheckJNI's upstream boxed-scalar exception-check limitation is expected,
+        # but every warning must identify its primitive call and generated entry point.
+        warning = re.compile(r'WARNING in native method: JNI call made without checking exceptions when required to from (Call(?:Byte|Short|Int|Long|Boolean|Float|Double)MethodV)\n\s+at com\.example\.probe\.NullableProbe\.(\w+)\(Native Method\)')
+        matches = warning.findall(output)
+        if output.count('WARNING') != len(matches) or re.search(r'FATAL ERROR|JNI DETECTED ERROR|Exception in thread', output):
+            raise ValueError(f'unexpected JNI diagnostic: {output}')
+        allowed = {'byteValue': 'Byte', 'ubyteValue': 'Short', 'shortValue': 'Short',
+                   'ushortValue': 'Int', 'intValue': 'Int', 'uintValue': 'Long',
+                   'longValue': 'Long', 'ulongValue': 'Long', 'boolValue': 'Boolean',
+                   'floatValue': 'Float', 'doubleValue': 'Double', 'pick': 'Int',
+                   'pair': None, 'observe': 'Int'}
+        counts = {}
+        for kind, method in matches:
+            if method not in allowed or (allowed[method] and kind != f'Call{allowed[method]}MethodV') or (method == 'pair' and kind not in ('CallIntMethodV', 'CallDoubleMethodV')):
+                raise ValueError(f'unexpected CheckJNI warning {kind} in {method}')
+            key = f'{kind} {method}'
+            counts[key] = counts.get(key, 0) + 1
+        expected_keys = {'CallByteMethodV byteValue', 'CallShortMethodV ubyteValue',
+                         'CallShortMethodV shortValue', 'CallIntMethodV ushortValue',
+                         'CallIntMethodV intValue', 'CallLongMethodV uintValue',
+                         'CallLongMethodV longValue', 'CallLongMethodV ulongValue',
+                         'CallBooleanMethodV boolValue', 'CallFloatMethodV floatValue',
+                         'CallDoubleMethodV doubleValue', 'CallIntMethodV pick',
+                         'CallIntMethodV pair', 'CallDoubleMethodV pair', 'CallIntMethodV observe'}
+        if set(counts) != expected_keys or any(count < 1 or count > 20 for count in counts.values()):
+            raise ValueError(f'unexpected nullable CheckJNI fingerprint: {counts}')
+        return counts
+
+    def nullable_methods(self):
+        folder = self.work / 'nullable-methods'
+        folder.mkdir()
+        source = HERE / 'NullableProbe.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('nullable flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+        variants = {}
+        for name, value, options in (
+            ('nullability', original.replace('byteValue(input: Byte?): Byte?', 'byteValue(input: Byte): Byte?'), DEFAULT_OPTIONS),
+            ('type', original.replace('byteValue(input: Byte?): Byte?', 'byteValue(input: Short?): Byte?'), DEFAULT_OPTIONS),
+            ('declaration', original.replace('byteValue(input:', 'renamedByte(input:'), DEFAULT_OPTIONS),
+            ('parameter', original.replace('@param[input] The optional value.', '@param[value] The optional value.').replace('byteValue(input:', 'byteValue(value:'), DEFAULT_OPTIONS),
+            ('alias', original.replace('static fun byteValue', '@Kotlin("renamedByte") static fun byteValue'), DEFAULT_OPTIONS),
+            ('quoted', original.replace('package probe', 'package `probe`').replace('class NullableProbe', 'class `NullableProbe`'), DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS), ('rules', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_text(value, encoding='utf-8')
+            rules = None
+            if name == 'rules':
+                rules = case / 'rules.properties'
+                rules.write_text('parameter.prefix=next\nmethod.prefix=call\n', encoding='ascii')
+            outputs, _, _ = self.compare_generation(case, [lime], options, rules)
+            if name == 'quoted':
+                compare('nullable ordinary quoted spelling', files, outputs)
+            elif name != 'custom' and outputs['MAIN'] == files['MAIN']:
+                raise ValueError(f'nullable {name} did not change MAIN')
+            if name != 'custom':
+                compare(f'nullable {name} unchanged COMMON', files['COMMON'], outputs['COMMON'])
+            if name in ('alias', 'rules'):
+                for kind in ('MAIN', 'COMMON'):
+                    compare(f'nullable {name} C++', {p: v for p, v in files[kind].items() if p.startswith('cpp/')},
+                            {p: v for p, v in outputs[kind].items() if p.startswith('cpp/')})
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+        prefix = 'Java_com_example_probe_NullableProbe_'
+        exports = {prefix + item for item in ('pick__', 'pick__I', 'pick__Ljava_lang_Integer_2', 'pair', 'byteValue', 'blobValue', 'ordered')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'NullableProbeConsumer.kt', HERE / 'nullable_probe.cpp', exports, warnings=self.nullable_warnings)
+        for label in ('jvm', 'native'):
+            descriptors = self.run(self.javap, '-classpath', folder / f'{label}-build/classes', '-s', 'com.example.probe.NullableProbe')
+            for signature in ('()I', '(I)I', '(Ljava/lang/Integer;)Ljava/lang/Integer;', '(Ljava/lang/Integer;Ljava/lang/Double;)Ljava/lang/Double;', '(Ljava/lang/String;I[BI)I', '([B)[B'):
+                if f'descriptor: {signature}\n' not in descriptors:
+                    raise ValueError(f'missing nullable descriptor {signature}')
+            runtime[label]['javap'] = descriptors
+        return {'outputs': files, 'variants': variants, **runtime}
+
+    def reference_properties(self):
+        folder = self.work / 'reference-properties'
+        folder.mkdir()
+        source = HERE / 'PropertyProbe.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('reference properties flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+        variants = {}
+        for name, value, options in (
+            ('type', original.replace('byte_value: Byte?', 'byte_value: Short?'), DEFAULT_OPTIONS),
+            ('nullability', original.replace('static property optional_text: String?', 'static property optional_text: String'), DEFAULT_OPTIONS),
+            ('name', original.replace('byte_value: Byte?', 'renamed_byte: Byte?'), DEFAULT_OPTIONS),
+            ('readonly', original.replace('byte_value: Byte?', 'byte_value: Byte? { get }'), DEFAULT_OPTIONS),
+            ('alias', original.replace('readAlias', 'fetchAlias').replace('writeAlias', 'updateAlias'), DEFAULT_OPTIONS),
+            ('quoted', original.replace('package probe', 'package `probe`').replace('class PropertyProbe', 'class `PropertyProbe`'), DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS), ('rules', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_text(value, encoding='utf-8')
+            rules = None
+            if name == 'rules':
+                rules = case / 'rules.properties'
+                rules.write_text('getter.prefix=read\nsetter.prefix=write\nparameter.prefix=next\n', encoding='ascii')
+            outputs, _, _ = self.compare_generation(case, [lime], options, rules)
+            if name == 'quoted':
+                compare('reference properties ordinary quoted spelling', files, outputs)
+            elif name != 'custom' and outputs['MAIN'] == files['MAIN']:
+                raise ValueError(f'reference properties {name} did not change MAIN')
+            if name != 'custom':
+                compare(f'reference properties {name} unchanged COMMON', files['COMMON'], outputs['COMMON'])
+            if name in ('alias', 'rules'):
+                for kind in ('MAIN', 'COMMON'):
+                    compare(f'reference properties {name} C++',
+                            {p: v for p, v in files[kind].items() if p.startswith('cpp/')},
+                            {p: v for p, v in outputs[kind].items() if p.startswith('cpp/')})
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+        types = {'Byte': 'Byte', 'Ubyte': 'Short', 'Short': 'Short', 'Ushort': 'Integer',
+                 'Int': 'Integer', 'Uint': 'Long', 'Long': 'Long', 'Ulong': 'Long',
+                 'Bool': 'Boolean', 'Float': 'Float', 'Double': 'Double'}
+        prefix = 'Java_com_example_probe_PropertyProbe_'
+        names = set()
+        for name in types:
+            getter = 'is' if name == 'Bool' else 'get'
+            names.update((getter + name + 'Value', getter + 'Read' + name, 'set' + name + 'Value'))
+        for name in ('Text', 'OptionalText', 'Data', 'OptionalData'):
+            names.update(('get' + name, 'getRead' + name, 'set' + name))
+        names.update(('getTextBytes', 'readAlias', 'writeAlias', 'getFixedZero', 'getFixedUint',
+                      'isFixedFalse', 'getFixedFloat', 'getFixedDouble', 'getFixedText', 'getNativeNullBlob'))
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'PropertyProbeConsumer.kt',
+                                       HERE / 'property_probe.cpp', {prefix + name for name in names})
+        for label in ('jvm', 'native'):
+            if self.robolectric_jars and JNI_DIAGNOSTIC.search(runtime[label]['robolectric']):
+                raise ValueError(f'unexpected property Robolectric CheckJNI diagnostic: {runtime[label]["robolectric"]}')
+            runtime[label]['checkjni_warnings'] = 0
+            descriptors = self.run(self.javap, '-classpath', folder / f'{label}-build/classes', '-s',
+                                   'com.example.probe.PropertyProbe')
+            for name, boxed in types.items():
+                getter = 'is' if name == 'Bool' else 'get'
+                desc = f'Ljava/lang/{boxed};'
+                for method, signature in ((getter + name + 'Value', '()' + desc),
+                                          (getter + 'Read' + name, '()' + desc),
+                                          ('set' + name + 'Value', '(' + desc + ')V')):
+                    if not re.search(r'\b' + method + r'\([^\n]*\);\n\s+descriptor: ' + re.escape(signature) + r'\n', descriptors):
+                        raise ValueError(f'missing property descriptor {method} {signature}')
+                if 'setRead' + name + '(' in descriptors:
+                    raise ValueError(f'unexpected read-only property setter for {name}')
+            for method, signature in (('getText', '()Ljava/lang/String;'), ('setText', '(Ljava/lang/String;)V'),
+                                      ('getOptionalText', '()Ljava/lang/String;'), ('setOptionalText', '(Ljava/lang/String;)V'),
+                                      ('getData', '()[B'), ('setData', '([B)V'),
+                                      ('getOptionalData', '()[B'), ('setOptionalData', '([B)V'),
+                                      ('readAlias', '()Ljava/lang/Integer;'), ('writeAlias', '(Ljava/lang/Integer;)V'),
+                                      ('getFixedZero', '()Ljava/lang/Integer;'), ('getFixedUint', '()Ljava/lang/Long;'),
+                                      ('isFixedFalse', '()Ljava/lang/Boolean;'), ('getFixedFloat', '()Ljava/lang/Float;'),
+                                      ('getFixedDouble', '()Ljava/lang/Double;'), ('getFixedText', '()Ljava/lang/String;'),
+                                      ('getNativeNullBlob', '()[B')):
+                if not re.search(r'\b' + method + r'\([^\n]*\);\n\s+descriptor: ' + re.escape(signature) + r'\n', descriptors):
+                    raise ValueError(f'missing property descriptor {method} {signature}')
+            for name in ('Text', 'OptionalText', 'Data', 'OptionalData'):
+                if 'setRead' + name + '(' in descriptors:
+                    raise ValueError(f'unexpected read-only property setter for {name}')
+            for name in ('FixedZero', 'FixedUint', 'FixedFalse', 'FixedFloat', 'FixedDouble',
+                         'FixedText', 'NativeNullBlob'):
+                if 'set' + name + '(' in descriptors:
+                    raise ValueError(f'unexpected read-only property setter for {name}')
+            runtime[label]['javap'] = descriptors
+        print('reference properties: whole trees match, JNI runtime passes, and both Android links pass', flush=True)
+        return {'outputs': files, 'variants': variants, **runtime}
+
+    def named_type_warnings(self, output):
+        # Upstream unboxing omits an exception check after primitive calls.
+        pattern = re.compile(r'WARNING in native method: JNI call made without checking exceptions when required to from (Call(?:Byte|Short|Int|Long|Boolean|Float|Double)MethodV)\n\s+at com\.example\.probe\.AliasProbe\.(\w+)\(Native Method\)')
+        matches = pattern.findall(output)
+        if output.count('WARNING') != len(matches) or re.search(r'FATAL ERROR|JNI DETECTED ERROR|Exception in thread', output):
+            raise ValueError(f'unexpected named type CheckJNI diagnostic: {output}')
+        allowed = {'Byte': 'Byte', 'Ubyte': 'Short', 'Short': 'Short', 'Ushort': 'Int',
+                   'Int': 'Int', 'Uint': 'Long', 'Long': 'Long', 'Ulong': 'Long',
+                   'Boolean': 'Boolean', 'Float': 'Float', 'Double': 'Double'}
+        counts = {}
+        for call, method in matches:
+            expected = next((kind for name, kind in allowed.items()
+                             if method == 'optionalEcho' + name), None)
+            if expected is None or call != 'Call' + expected + 'MethodV':
+                raise ValueError(f'unexpected named type warning {call} in {method}')
+            key = f'{call} {method}'
+            counts[key] = counts.get(key, 0) + 1
+        expected = {f'Call{kind}MethodV optionalEcho{name}' for name, kind in allowed.items()}
+        if set(counts) != expected or any(count < 1 or count > 20 for count in counts.values()):
+            raise ValueError(f'unexpected named type CheckJNI fingerprint: {counts}')
+        return counts
+
+    def named_types(self):
+        folder = self.work / 'named-types'
+        folder.mkdir()
+        source = HERE / 'AliasProbe.lime'
+        original = source.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [source], DEFAULT_OPTIONS)
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', source, '--templates', TEMPLATES,
+                 '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('named types flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+        variants = {}
+        for name, value, options in (
+            ('multiple-enums', original.replace(
+                'typealias AliasByte = Byte', '// An **octet**.\n@Kotlin("Octet") typealias AliasByte = Byte'
+            ).replace('class AliasProbe {', """// Additional enum with both signed limits.
+@Kotlin("AxisKind") enum Axis {
+    // Minimum value.
+    left = -2147483648,
+    middle,
+    right = 2147483647
+}
+class AliasProbe {
+    static fun mix(axis: Axis, shade: Shade?): Axis?
+    static fun mix(shade: Shade, axis: Axis?): Shade"""), DEFAULT_OPTIONS),
+            ('target', original.replace('AliasByte = Byte', 'AliasByte = Short'), DEFAULT_OPTIONS),
+            ('nullable', original.replace('input: AliasByte): AliasByte', 'input: AliasByte?): AliasByte'), DEFAULT_OPTIONS),
+            ('enum-value', original.replace('green = 7', 'green = -7'), DEFAULT_OPTIONS),
+            ('enum-name', original.replace('enum Shade', '@Kotlin("Hue") enum Shade'), DEFAULT_OPTIONS),
+            ('entry-name', original.replace('    green = 7,', '    @Kotlin("VERDANT") green = 7,'), DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS),
+            ('rules', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            lime = case / source.name
+            lime.write_text(value, encoding='utf-8')
+            rules = None
+            if name == 'rules':
+                rules = case / 'rules.properties'
+                rules.write_text('type.prefix=New\nmethod.prefix=call\n', encoding='ascii')
+            outputs, _, _ = self.compare_generation(case, [lime], options, rules)
+            if outputs['MAIN'] == files['MAIN']:
+                raise ValueError(f'named types {name} did not change MAIN')
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+        cross = folder / 'cross-package'
+        cross.mkdir()
+        cross_files, cross_jvm, cross_native = self.compare_generation(
+            cross, [HERE / 'NamedTypes.lime', HERE / 'NamedUse.lime'], DEFAULT_OPTIONS)
+        cross_prefix = 'Java_com_example_app_view_Widget_'
+        cross_exports = {cross_prefix + name for name in (
+            'setTone__Lcom_example_transport_types_Hue_2_3B', 'setTone__I_3B',
+            'isPending', 'setPending', 'getPrimary', 'setPrimary')}
+        cross_runtime = self.binding_runtime(cross, cross_jvm, cross_native, HERE / 'NamedUseConsumer.kt',
+                                             HERE / 'named_use.cpp', cross_exports)
+        for label in ('jvm', 'native'):
+            descriptors = self.run(self.javap, '-classpath', cross / f'{label}-build/classes', '-s',
+                                   'com.example.app.view.Widget')
+            for signature in ('(Lcom/example/transport/types/Hue;[B)I',
+                              '(I[B)Lcom/example/transport/types/Hue;',
+                              '()Lcom/example/transport/types/Hue;',
+                              '(Lcom/example/transport/types/Hue;)V'):
+                if 'descriptor: ' + signature not in descriptors:
+                    raise ValueError(f'missing cross-package descriptor {signature}')
+            cross_runtime[label]['javap'] = descriptors
+        if cross_runtime['jvm']['javap'] != cross_runtime['native']['javap']:
+            raise ValueError('cross-package JVM descriptors differ')
+        prefix = 'Java_com_example_probe_AliasProbe_'
+        types = {'Byte': ('B', 'Ljava/lang/Byte;'), 'Ubyte': ('S', 'Ljava/lang/Short;'),
+                 'Short': ('S', 'Ljava/lang/Short;'), 'Ushort': ('I', 'Ljava/lang/Integer;'),
+                 'Int': ('I', 'Ljava/lang/Integer;'), 'Uint': ('J', 'Ljava/lang/Long;'),
+                 'Long': ('J', 'Ljava/lang/Long;'), 'Ulong': ('J', 'Ljava/lang/Long;'),
+                 'Boolean': ('Z', 'Ljava/lang/Boolean;'), 'Float': ('F', 'Ljava/lang/Float;'),
+                 'Double': ('D', 'Ljava/lang/Double;'), 'String': ('Ljava/lang/String;', 'Ljava/lang/String;'),
+                 'Blob': ('[B', '[B'), 'Shade': ('Lcom/example/probe/Shade;', 'Lcom/example/probe/Shade;')}
+        names = set()
+        for name in types:
+            getter = 'is' if name == 'Boolean' else 'get'
+            names.update(('echo' + name, 'optionalEcho' + name, getter + name + 'Value',
+                          'set' + name + 'Value', getter + 'Optional' + name, 'setOptional' + name))
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'AliasProbeConsumer.kt',
+                                       HERE / 'alias_probe.cpp', {prefix + name for name in names},
+                                       warnings=self.named_type_warnings)
+        for label in ('jvm', 'native'):
+            descriptors = self.run(self.javap, '-classpath', folder / f'{label}-build/classes', '-s',
+                                   'com.example.probe.AliasProbe')
+            for name, (plain, optional) in types.items():
+                getter = 'is' if name == 'Boolean' else 'get'
+                signatures = [('echo' + name, f'({plain}){plain}'),
+                              ('optionalEcho' + name, f'({optional}){optional}'),
+                              (getter + name + 'Value', f'(){plain}'), ('set' + name + 'Value', f'({plain})V'),
+                              (getter + 'Optional' + name, f'(){optional}'), ('setOptional' + name, f'({optional})V')]
+                for method, signature in signatures:
+                    if not re.search(r'\b' + method + r'\([^\n]*\);\n\s+descriptor: ' + re.escape(signature) + r'\n', descriptors):
+                        raise ValueError(f'missing named type descriptor {method} {signature}')
+            runtime[label]['javap'] = descriptors
+        if runtime['jvm']['javap'] != runtime['native']['javap']:
+            raise ValueError('named type JVM descriptors differ')
+        print('named types: whole trees match, JNI runtime passes, and both Android links pass', flush=True)
+        return {'outputs': files, 'variants': variants, 'cross_package': {'outputs': cross_files, **cross_runtime}, **runtime}
+
+    def nullable_reference_collisions(self):
+        folder = self.work / 'nullable-reference-collisions'
+        folder.mkdir()
+        outcomes = {}
+        for name, first, second in (('short', 'UByte?', 'Short?'), ('int', 'UShort?', 'Int?'),
+                                    ('long', 'UInt?', 'ULong?'), ('string', 'String', 'String?'),
+                                    ('blob', 'Blob', 'Blob?')):
+            case = folder / name
+            case.mkdir()
+            source = case / 'Collision.lime'
+            source.write_text(f'package sample.rejected\nclass Collision {{\n'
+                              f'    static fun test(value: {first}): Int\n'
+                              f'    static fun test(value: {second}): Int\n}}\n', encoding='utf-8')
+            main, common = case / 'main', case / 'common'
+            self.reference([source], main, common, DEFAULT_OPTIONS)
+            kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
+            diagnostic = self.compile_kotlin(case / 'classes', kotlin, failure='conflicting overloads|platform declaration clash').strip()
+            jni = (main / 'android-kotlin/jni/com_example_sample_rejected_Collision.cpp').read_text(encoding='utf-8')
+            symbols = re.findall(r'Java_com_example_sample_rejected_Collision_test__\w*', jni)
+            if len(symbols) != 2 or symbols[0] != symbols[1]:
+                raise ValueError(f'expected duplicate JNI symbols for {name}: {symbols}')
+            outcomes[name] = {'input_sha256': digest(source.read_bytes()), 'diagnostic': diagnostic,
+                              'duplicate_jni_symbol': symbols[0], 'outputs': {'MAIN': manifest(main), 'COMMON': manifest(common)}}
+        return outcomes
+
+    def widened_reference_collision(self):
+        folder = self.work / 'widened-reference-collision'
+        folder.mkdir()
+        source = folder / 'WidenedCollision.lime'
+        source.write_text(
+            'package sample.rejected\n'
+            'class WidenedCollision {\n'
+            '    static fun test(value: UByte): Int\n'
+            '    static fun test(value: Short): Int\n'
+            '}\n', encoding='utf-8')
+        main, common = folder / 'jvm-main', folder / 'jvm-common'
+        self.reference([source], main, common, DEFAULT_OPTIONS)
+        kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
+        diagnostic = self.compile_kotlin(folder / 'classes', kotlin, failure='conflicting overloads').strip()
+        print('reference Kotlin compiler confirms the widened Short overload collision', flush=True)
+        return {'input_sha256': digest(source.read_bytes()), 'compiler_diagnostic': diagnostic}
+
+    def static_member_reference_failures(self):
+        folder = self.work / 'static-member-reference-failures'
+        folder.mkdir()
+        source = folder / 'ConstantLimits.lime'
+        source.write_text('''package sample.rejected
+class ConstantLimits {
+    const long_minimum: Long = -9223372036854775808
+    const ulong_maximum: ULong = 18446744073709551615
+}
+''', encoding='utf-8')
+        main, common = folder / 'limits-main', folder / 'limits-common'
+        self.reference([source], main, common, DEFAULT_OPTIONS)
+        kotlin = sorted(p for directory in (main, common) for p in directory.rglob('*.kt'))
+        constants = self.compile_kotlin(folder / 'classes', kotlin, failure='out of range').strip()
+        if not all(name in constants for name in ('LONG_MINIMUM', 'ULONG_MAXIMUM')):
+            raise ValueError(f'expected both JVM constant diagnostics: {constants}')
+        accessor = folder / 'AccessorCollision.lime'
+        accessor.write_text('''package sample.rejected
+class AccessorCollision {
+    static property count: Int { get }
+    static fun getCount(input: Boolean): Int
+}
+''', encoding='utf-8')
+        main, common = folder / 'accessor-main', folder / 'accessor-common'
+        self.reference([accessor], main, common, DEFAULT_OPTIONS)
+        header = main / 'android-kotlin/jni/com_example_sample_rejected_AccessorCollision.h'
+        collision = self.run(self.args.cxx, '-std=c++17', '-x', 'c++', '-fsyntax-only',
+                             f'-I{self.args.java_home / "include"}', f'-I{self.args.java_home / "include/linux"}',
+                             header, failure='conflicting declaration|conflicting types').strip()
+        shadow = folder / 'ShadowedProperty.lime'
+        shadow.write_text('''package sample.rejected
+class ShadowedProperty {
+    static fun attached(): Void
+    static property attached: Boolean
+}
+''', encoding='utf-8')
+        main, common = folder / 'shadow-main', folder / 'shadow-common'
+        self.reference([shadow], main, common, DEFAULT_OPTIONS)
+        kotlin = main / 'android-kotlin/com/example/sample/rejected/ShadowedProperty.kt'
+        jni = main / 'android-kotlin/jni/com_example_sample_rejected_ShadowedProperty.cpp'
+        kotlin_text, jni_text = (file.read_text(encoding='utf-8') for file in (kotlin, jni))
+        if not all(name in kotlin_text for name in ('external fun get()', 'external fun set(value: Boolean)')):
+            raise ValueError('reference no longer reproduces the shadowed Kotlin accessor names')
+        prefix = 'Java_com_example_sample_rejected_ShadowedProperty_'
+        if (not all(prefix + name in jni_text for name in ('isAttached(', 'setAttached('))
+                or any(prefix + name in jni_text for name in ('get(', 'set('))):
+            raise ValueError('reference no longer reproduces the shadowed Kotlin/JNI name mismatch')
+        print('reference compilers confirm both Long literal limits and the short JNI accessor collision', flush=True)
+        print('reference Kotlin declarations and JNI exports diverge for shadowed properties', flush=True)
+        return {'inputs': file_hashes([source, accessor, shadow], folder),
+                'constant_diagnostic': constants, 'accessor_diagnostic': collision,
+                'shadowed_property_outputs': file_hashes([kotlin, jni], main)}
+
+    def negatives(self, original):
+        folder = self.work / 'negative'
+        folder.mkdir()
+        source = folder / 'Rejected.lime'
+        accepted = folder / 'ScalarProbe.lime'
+        accepted.write_text(original, encoding='utf-8')
+        main, common = folder / 'main', folder / 'common'
+        for directory in (main, common):
+            directory.mkdir()
+            (directory / 'sentinel').write_text('preserve this output\n', encoding='utf-8')
+        expected = manifest(main)
+        cases = {
+            'nullable Void result': ('class Rejected { static fun test(): Void? }', 'void|nullable|type'),
+            'nullable constant': ('class Rejected {\nconst value: Int? = 1\n}', 'constant|nullable|type'),
+            'nullable named type': ('class Other {}\nclass Rejected { static fun test(value: Other?): Int }', 'class|type|nullable'),
+            'nullable collection': ('class Rejected { static fun test(value: List<Int>?): Int }', 'type|nullable'),
+            'nullable Date': ('class Rejected { static fun test(value: Date?): Int }', 'type|nullable'),
+            'nullable Duration': ('class Rejected { static fun test(value: Duration?): Int }', 'type|nullable'),
+            'nullable Locale': ('class Rejected { static fun test(value: Locale?): Int }', 'type|nullable'),
+            'alias chain': ('typealias First = Int\ntypealias Second = First', 'alias|type|chain'),
+            'nullable alias target': ('typealias Alias = Int?', 'alias|type|nullable'),
+            'enum alias': ('enum Color { red }\ntypealias Alias = Color', 'alias|type|enum'),
+            'duplicate enum values': ('enum Color { red = 1, blue = 1 }', 'enum|duplicate|value'),
+            'enum Companion shadow': ('@Kotlin("Companion") enum Color { red }', 'enum|name|reserved|collision'),
+            'enum entry name shadow': ('enum Color { @Kotlin("name") red }', 'enum|name|reserved|collision'),
+            'enum entry ordinal shadow': ('enum Color { @Kotlin("ordinal") red }', 'enum|name|reserved|collision'),
+            'enum entry JvmField shadow': ('enum Color { @Kotlin("JvmField") red }', 'enum|name|reserved|collision|shadow'),
+            'enum overflow': ('enum Color { red = 2147483647, blue }', 'enum|overflow|range|value'),
+            'alias widened overload': ('typealias Count = UInt\nclass Rejected { static fun test(v: Count): Int static fun test(v: Long): Int }', 'colli|overload|signature'),
+            'enum nullability overload': ('enum Color { red }\nclass Rejected { static fun test(v: Color): Int static fun test(v: Color?): Int }', 'colli|overload|signature'),
+            'nullable default': ('class Rejected { static fun test(value: Int? = null): Int }', 'default|type|nullable|expected'),
+            'nullable annotation': ('class Rejected { static fun test(value: @Cpp(Type="void*") Int?): Int }', 'annotat|type'),
+            'nullable widened Short': ('class Rejected { static fun test(v: UByte?): Int static fun test(v: Short?): Int }', 'colli|overload'),
+            'nullable widened Int': ('class Rejected { static fun test(v: UShort?): Int static fun test(v: Int?): Int }', 'colli|overload'),
+            'nullable widened signed Long': ('class Rejected { static fun test(v: UInt?): Int static fun test(v: Long?): Int }', 'colli|overload'),
+            'nullable widened Long pair': ('class Rejected { static fun test(v: Long?): Int static fun test(v: ULong?): Int }', 'colli|overload'),
+            'nullable return-only overload': ('class Rejected { static fun test(v: Int?): Int static fun test(v: Int?): Long? }', 'colli|overload|duplicate'),
+            'nullable widened Long': ('class Rejected { static fun test(v: UInt?): Int static fun test(v: ULong?): Int }', 'colli|overload'),
+            'String nullability collision': ('class Rejected { static fun test(v: String): Int static fun test(v: String?): Int }', 'colli|overload'),
+            'Blob nullability collision': ('class Rejected { static fun test(v: Blob): Int static fun test(v: Blob?): Int }', 'colli|overload'),
+            'object parameter': ('class Rejected { static fun test(object: Int, v: Int?): Int }', 'keyword|identif|reserved|name'),
+            'aliased object parameter': ('class Rejected { static fun test(@Kotlin("object") v: Int?): Int }', 'keyword|identif|reserved|name'),
+            'nullable jstring shadow': ('class Rejected { static fun test(string: Int, v: String?): Int }', 'jstring|shadow'),
+            'nullable jbyteArray shadow': ('class Rejected { static fun test(byte_array: Int, v: Blob?): Int }', 'jbyteArray|shadow'),
+            'nullable ByteArray shadow': ('class ByteArray {}\nclass Rejected { static fun test(): Blob? }', 'ByteArray.*shadow'),
+            'Date method type': ('class Rejected { static fun test(value: Date): Int }', 'scalar|type'),
+            'Blob constant': ('class Rejected {\nconst value: Blob = []\n}', 'constant|type'),
+            'Blob collection': ('class Rejected { static fun test(value: List<Blob>): Int }', 'scalar|type'),
+            'Blob annotation': ('class Rejected { static fun test(value: @Cpp(Type="void*") Blob): Int }', 'scalar|type|annotation'),
+            'Blob overloaded only by return type': ('class Rejected { static fun test(value: Blob): Int static fun test(value: Blob): Blob }', 'collision|duplicate|overload'),
+            'Blob overload with widened scalar collision': ('class Rejected { static fun test(value: Blob, n: UByte): Int static fun test(value: Blob, n: Short): Blob }', 'collision|duplicate|overload'),
+            'byteArray hides later JNI parameter type': ('class Rejected { static fun test(byte_array: Int, data: Blob): Blob }', 'jbyteArray|shadow'),
+            'aliased byteArray hides later JNI parameter type': ('class Rejected { static fun test(@Kotlin("byteArray") first: Blob, data: Blob): Blob }', 'jbyteArray|shadow'),
+            'byte hides later JNI parameter type': ('class Rejected { static fun test(byte: Int, data: Byte): Blob }', 'jbyte typedef'),
+            'aliased boolean hides later JNI parameter type': ('class Rejected { static fun test(@Kotlin("boolean") first: Int, data: Boolean): Blob }', 'jboolean typedef'),
+            'ByteArray shadows Kotlin Blob type': ('class ByteArray {}\nclass Rejected { static fun test(): Blob }', 'ByteArray.*shadow'),
+            'String collection': ('class Rejected { static fun test(value: List<String>): Int }', 'scalar|type'),
+            'String external C++ type': ('class Rejected { static fun test(value: @Cpp(Type="char*") String): Int }', 'scalar|type|annotation'),
+            'String overloaded only by return type': ('class Rejected { static fun test(value: String): Int static fun test(value: String): String }', 'collision|duplicate|overload'),
+            'String overload with widened scalar collision': ('class Rejected { static fun test(value: String, n: UByte): Int static fun test(value: String, n: Short): String }', 'collision|duplicate|overload'),
+            'string hides later JNI parameter type': ('class Rejected { static fun test(string: Int, text: String): String }', 'jstring|shadow'),
+            'aliased string hides later JNI parameter type': ('class Rejected { static fun test(@Kotlin("string") value: String, text: String): String }', 'jstring|shadow'),
+            'instance method': ('class Rejected { fun test(): Int }', 'static|method|function'),
+            'instance property': ('class Rejected {\nproperty value: Int\n}', 'static|property'),
+            'nullable named property': ('class Other {}\nclass Rejected {\nstatic property value: Other?\n}', 'property|type|class'),
+            'nullable collection property': ('class Rejected {\nstatic property value: List<Int>?\n}', 'property|type'),
+            'nullable Date property': ('class Rejected {\nstatic property value: Date?\n}', 'property|type'),
+            'Blob property ByteArray shadow': ('class ByteArray {}\nclass Rejected {\nstatic property value: Blob?\n}', 'ByteArray.*shadow'),
+            'cached property': ('class Rejected {\n@Cached static property value: Int { get }\n}', 'annotation|cached|property'),
+            'void property': ('class Rejected {\nstatic property value: Void\n}', 'property|type|void'),
+            'normalized accessor collision': ('class Rejected {\nstatic property some_value: Int\nstatic property someValue: Int\n}', 'accessor|colli'),
+            'accessor and function collision': ('class Rejected {\nstatic property count: Int { get }\nstatic fun getCount(input: Boolean): Int\n}', 'accessor|colli'),
+            'property shadows an earlier function': ('class Rejected {\nstatic fun ready(): Void\nstatic property ready: Boolean\n}', 'property source name collision'),
+            'property shadows an earlier constant': ('class Rejected {\nconst ready: Int = 1\nstatic property ready: Boolean { get }\n}', 'property source name collision'),
+            'shadowed property with only a getter alias': ('class Rejected {\nstatic fun ready(): Void\nstatic property ready: Boolean { @Kotlin("readReady") get set }\n}', 'property source name collision'),
+            'string constant': ('class Rejected {\nconst value: String = "unsupported"\n}', 'constant|type'),
+            'Long minimum constant': ('class Rejected {\nconst value: Long = -9223372036854775808\n}', 'constant|range'),
+            'oversized ULong constant': ('class Rejected {\nconst value: ULong = 9223372036854775808\n}', 'constant|range'),
+            'leading-zero constant': ('class Rejected {\nconst value: Int = 012\n}', 'constant|integer|literal|expected|token'),
+            'normalized constant collision': ('class Rejected {\nconst some_value: Int = 1\nconst someValue: Int = 2\n}', 'constant|colli'),
+            'constant annotation shadow': ('class Rejected {\nconst value: Int = 1\n}\nclass JvmField {\nstatic fun enabled(): Boolean\n}', 'annotation|shadow|reserved'),
+            'C++ constant macro collision': ('class Rejected {\nconst int32_max: Int = 17\n}', 'constant|macro'),
+            'JNI stdio macro collision': ('class Rejected {\nconst eof: Int = 17\n}', 'constant|macro'),
+            'annotation': ('@Kotlin(Skip)\nclass Rejected { static fun test(): Int }', 'annotat|attribute|plain'),
+            'mixed Kotlin naming attributes': ('@Kotlin(Name = "Renamed", Skip = "Lite")\nclass Rejected { static fun test(): Int }', 'annotat|kotlin|name'),
+            'list-valued Kotlin name': ('@Kotlin(Name = ["Renamed"])\nclass Rejected { static fun test(): Int }', 'annotat|kotlin|name'),
+            'Kotlin name on property container': ('class Rejected {\n@Kotlin("renamed") static property value: Int\n}', 'annotation|property'),
+            'invalid Kotlin name': ('@Kotlin("../Renamed")\nclass Rejected { static fun test(): Int }', 'identif|kotlin|name'),
+            'reserved Kotlin name': ('class Rejected {\n@Kotlin("when") static fun test(): Int\n}', 'identif|kotlin|reserved|name'),
+            'Kotlin runtime class shadow': ('@Kotlin("NativeBase")\nclass Rejected { static fun test(): Int }', 'reserved|collision|shadow'),
+            'renamed class collision': ('@Kotlin("Renamed")\nclass Rejected { static fun test(): Int }\n@Kotlin("Renamed")\nclass Other { static fun test(): Int }', 'collision|duplicate'),
+            'renamed JNI conversion file collision': ('@Kotlin("Renamed")\nclass Rejected { static fun test(): Int }\n@Kotlin("Renamed__Conversion")\nclass Other { static fun test(): Int }', 'collision|duplicate'),
+            'renamed widened overload collision': ('class Rejected {\n@Kotlin("same") static fun one(input: UByte): Int\n@Kotlin("same") static fun two(input: Short): Int\n}', 'signature|colli|overload'),
+            'renamed accessor collision': ('class Rejected {\nstatic property value: Boolean { @Kotlin("same") get }\n@Kotlin("same") static fun other(input: Int): Boolean\n}', 'accessor|colli'),
+            'renamed accessor collides with disposer': ('class Rejected {\nstatic property value: Int { @Kotlin("disposeNativeHandle") get }\n}', 'accessor|reserved|collision'),
+            'renamed JNI parameter C++ keyword': ('class Rejected {\nstatic fun test(@Kotlin("constexpr") value: Int): Int\n}', 'identif|cpp|parameter|reserved|name'),
+            'renamed JNI parameter C++ macro': ('class Rejected {\nstatic fun test(@Kotlin("NULL") value: Int): Int\n}', 'parameter|reserved|name'),
+            'renamed JNI parameter stdio macro': ('class Rejected {\nstatic fun test(@Kotlin("L_tmpnam") value: Int): Int\n}', 'parameter|reserved|name'),
+            'renamed JNI parameter errno macro': ('class Rejected {\nstatic fun test(@Kotlin("EINVAL") value: Int): Int\n}', 'parameter|reserved|name'),
+            'renamed JNI parameter shadows C++ type': ('class Rejected {\nstatic fun test(@Kotlin("int32_t") first: Int, second: Int): Int\n}', 'parameter|reserved|name'),
+            'renamed JNI parameter local collision': ('class Rejected {\nstatic fun test(first: Int, @Kotlin("jfirst") second: Int): Int\n}', 'parameter|colli'),
+            'renamed constant collision': ('class Rejected {\n@Kotlin("same") const first: Int = 1\n@Kotlin("same") const second: Int = 2\n}', 'constant|colli'),
+            'renamed constant shadows special values': ('class Rejected {\n@Kotlin("Float") const first: Int = 1\nconst second: Float = NaN\n}', 'shadow|constant'),
+            'documentation link': ('// See [Rejected].\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
+            'documentation formatting': ('// Read ~~this~~ text.\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
+            'platform documentation wrong case': ('// Read {@kotlin this}.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
+            'platform documentation duplicate labels': ('// Read {@Kotlin @Kotlin this}.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
+            'platform documentation empty payload': ('// Read {@Kotlin }.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
+            'platform documentation nested section': ('// Read {@Kotlin {@Cpp this}}.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
+            'platform documentation unclosed section': ('// Read {@Kotlin this.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
+            'platform documentation multiline payload': ('// Read {@Kotlin this\n// paragraph}.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
+            'platform documentation malformed separator': ('// Read {@Kotlin:this}.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
+            'platform documentation malformed shared labels': ('// Read {@Kotlin  @Cpp this}.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
+            'platform documentation placeholder': ('// Read {@Placeholder example}.\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
+            'platform documentation escaped payload': (r'// Read {@Kotlin this\!}.' '\nclass Rejected { static fun test(): Int }', 'document|comment|platform'),
+            'platform documentation ignored markup': ('// Read {@Java **hidden _nested_ bold**}.\nclass Rejected { static fun test(): Int }', 'document|comment|markup'),
+            'platform documentation assembled ordered list': ('// {@Cpp prefix}1. Item.\nclass Rejected { static fun test(): Int }', 'document|comment|list'),
+            'platform documentation assembled bullet': ('// {@Kotlin prefix}- Item.\nclass Rejected { static fun test(): Int }', 'document|comment|markup'),
+            'platform documentation assembled blank lines': ('// First.\n// {@Swift Hidden text.}\n// {@Dart More hidden text.}\n// Last.\nclass Rejected { static fun test(): Int }', 'document|comment|spacing'),
+            'platform documentation assembled indentation': ('// First.\n// {@Java prefix}    Indented.\nclass Rejected { static fun test(): Int }', 'document|comment|indent'),
+            'documentation suppression': ('// @exclude\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
+            'documentation comment delimiter': ('// Literal /* delimiter.\nclass Rejected { static fun test(): Int }', 'document|comment|plain'),
+            'documentation unusual whitespace': ('// Prose.\u0085\nclass Rejected { static fun test(): Int }', 'document|comment|whitespace'),
+            'documentation ordered list': ('// Prose.\n//\n// 1.\n// Continuation.\nclass Rejected { static fun test(): Int }', 'document|comment|list'),
+            'property documentation missing value': ('class Rejected {\n// @get Reads the count.\nstatic property count: Int\n}', 'document'),
+            'property documentation leading prose': ('class Rejected {\n// Leading prose.\n// @value Current count.\nstatic property count: Int\n}', 'document'),
+            'property documentation repeated value': ('class Rejected {\n// @value First count.\n// @value Second count.\nstatic property count: Int\n}', 'document'),
+            'property documentation empty description': ('class Rejected {\n// @value Current count.\n// @description\nstatic property count: Int\n}', 'document'),
+            'property documentation value without same-line prose': ('class Rejected {\n// @value\n// Current count.\nstatic property count: Int\n}', 'document'),
+            'property documentation parameterized tag': ('class Rejected {\n// @value Current count.\n// @get[count] Reads the count.\nstatic property count: Int\n}', 'document'),
+            'property documentation unsupported tag': ('class Rejected {\n// @value Current count.\n// @return Reads the count.\nstatic property count: Int\n}', 'document'),
+            'property documentation inline tag': ('class Rejected {\n// @value Current count. @get Reads the count.\nstatic property count: Int\n}', 'document'),
+            'property documentation readonly setter': ('class Rejected {\n// @value Current count.\n// @set Updates the count.\nstatic property count: Int { get }\n}', 'document'),
+            'property documentation tag on accessor': ('class Rejected {\n// @value Current count.\nstatic property count: Int {\n// @value Reads the count.\nget\n}\n}', 'document'),
+            'property documentation duplicate getter': ('class Rejected {\n// @value Current count.\n// @get Reads the count.\nstatic property count: Int {\n// Also reads the count.\nget\n}\n}', 'document'),
+            'property documentation duplicate setter': ('class Rejected {\n// @value Current count.\n// @set Writes the count.\nstatic property count: Int {\nget\n// Also writes the count.\nset\n}\n}', 'document'),
+            'property documentation markdown': ('class Rejected {\n// @value Current [count](https://example.com).\nstatic property count: Int\n}', 'document'),
+            'property documentation unknown platform': ('class Rejected {\n// @value Current count.\n// @description Current count {@Unknown with a JVM binding}.\nstatic property count: Int\n}', 'document'),
+            'property documentation suppression': ('class Rejected {\n// @value Current count.\n// @exclude\nstatic property count: Int\n}', 'document'),
+            'property documentation delimiter': ('class Rejected {\n// @value Current count with /* delimiter.\nstatic property count: Int\n}', 'document'),
+            'property documentation unusual whitespace': ('class Rejected {\n// @value Current\u0085count.\nstatic property count: Int\n}', 'document'),
+            'inline documentation unmatched emphasis': ('// Read *this text.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation triple delimiters': ('// Read ***this*** text.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation nested spans': ('// Read **the _nested_ description**.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation code within emphasis': ('// Read *the `sample` token*.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation empty code': ('// Read `   ` now.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation code with multiple delimiters': ('// Read ``this`` text.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation emphasis body spacing': ('// Read * this* now.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation touching delimiters': ('// Read *one*_two_ now.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation intraword delimiter': ('// Read pre*word*next now.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation bare underscore': ('// Read unmarked_value now.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation multiline span': ('// Read *first\n// and last* paragraphs.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation starting list': ('// * List item.\nclass Rejected { static fun test(): Int }', 'document|comment|span|list'),
+            'inline documentation split between sections': ('// Read *one{@Kotlin value}*.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation assembled touching spans': ('// *One*{@Java middle}_two_.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation assembled intraword span': ('// pre{@Java middle space }*word*.\nclass Rejected { static fun test(): Int }', 'document|comment|span'),
+            'inline documentation restricted markup in code': ('// Read `[link](url)` now.\nclass Rejected { static fun test(): Int }', 'document|comment|markup'),
+            'unknown documented parameter': ('class Rejected {\n// @param[other] Input.\nstatic fun test(value: Int): Int\n}', 'document|comment|param'),
+            'duplicate parameter documentation': ('class Rejected {\n// @param[value] First prose.\n// @param[value] Second prose.\nstatic fun test(value: Int): Int\n}', 'document|comment|param'),
+            'empty parameter documentation': ('class Rejected {\n// @param[value]\n// @return A result.\nstatic fun test(value: Int): Int\n}', 'document|comment|param'),
+            'return documentation on Void': ('class Rejected {\n// @return A result.\nstatic fun test(): Void\n}', 'document|comment|void'),
+            'return-only overload': ('class Rejected { static fun test(v: Int): Int static fun test(v: Int): Double }', 'overload|duplicate|colli'),
+            'widened Short overload': ('class Rejected { static fun test(v: Short): Int static fun test(v: UByte): Int }', 'overload|colli'),
+            'widened Int overload': ('class Rejected { static fun test(v: UShort): Int static fun test(v: Int): Int }', 'overload|colli'),
+            'widened Long overload': ('class Rejected { static fun test(v: UInt): Int static fun test(v: Long): Int }', 'overload|colli'),
+            'widened unsigned Long overload': ('class Rejected { static fun test(v: UInt): Int static fun test(v: ULong): Int }', 'overload|colli'),
+            'widened signed and unsigned Long overload': ('class Rejected { static fun test(v: Long): Int static fun test(v: ULong): Int }', 'overload|colli'),
+            'widened normalized overload': ('class Rejected { static fun test_value(v: Long): Int static fun testValue(v: ULong): Int }', 'overload|colli'),
+            'Kotlin keyword': ('class Rejected { static fun when(): Int }', 'identif|name|keyword|reserved'),
+            'Kotlin reserved keyword': ('class Rejected { static fun typeof(): Int }', 'identif|name|keyword|reserved'),
+            'C++ keyword method': ('class Rejected { static fun constexpr(): Int }', 'identif|name|keyword|reserved'),
+            'C++ keyword parameter': ('class Rejected { static fun test(nullptr: Int): Int }', 'identif|name|keyword|reserved'),
+            'Kotlin scalar shadowing': ('class int { static fun test(v: Int): Int }', 'reserved|name|shadow'),
+            'Kotlin inherited method': ('class Rejected { static fun toString(): Int }', 'method|name|reserved'),
+            'quoted class with punctuation': ('class `Re-jected` { static fun test(): Int }', 'quoted.*identifier'),
+            'quoted class with whitespace': ('class `Rejected Name` { static fun test(): Int }', 'quoted.*identifier'),
+            'quoted class with Unicode': ('class `Rejécted` { static fun test(): Int }', 'quoted.*identifier'),
+            'quoted class with leading underscore': ('class `_Rejected` { static fun test(): Int }', 'quoted.*identifier'),
+            'quoted method with path separators': ('class Rejected { static fun `../test`(): Int }', 'quoted.*identifier'),
+            'quoted dotted import': ('import `sample.binding`\nclass Rejected { static fun test(): Int }', 'quoted.*identifier'),
+            'quoted Kotlin annotation name': ('@`Kotlin`("Renamed")\nclass Rejected { static fun test(): Int }', 'quoted.*annotat|annotat.*quoted'),
+            'quoted Kotlin annotation key': ('@Kotlin(`Name` = "Renamed")\nclass Rejected { static fun test(): Int }', 'quoted.*annotat|annotat.*quoted'),
+            'quoted Kotlin output keyword': ('class Rejected { static fun `fun`(): Int }', 'invalid Kotlin generated identifier'),
+            'quoted C++ keyword with Kotlin alias': ('class Rejected { @Kotlin("safeName") static fun `return`(): Int }', r'C\+\+ function name'),
+            'quoted Int is a reference type': ('class Rejected { static fun test(value: `Int`): Int }', 'scalar|type'),
+            'quoted JNI parameter local collision': ('class Rejected { static fun test(`value`: Int, `jvalue`: Int): Int }', 'parameter.*collision'),
+            'quoted widened overload collision': ('class Rejected {\n@Kotlin("read") static fun `fun`(v: UByte): Int\n@Kotlin("read") static fun `fun`(v: Short): Int\n}', 'signature collision'),
+            'quoted normalized class collision': ('class `class` { static fun one(): Int }\nclass Class { static fun two(): Int }', 'class name collision'),
+            'JNI parameter collision': ('class Rejected { static fun test(x: Int, jx: Int): Int }', 'parameter|colli'),
+            'Void parameter': ('class Rejected { static fun test(v: Void) }', 'void|type|scalar'),
+        }
+        outcomes = {}
+        for name, (declaration, error) in cases.items():
+            source.write_text(f'package sample.rejected\n{declaration}\n', encoding='utf-8')
+            outcome = self.native([accepted, source], main, common, failure=error).strip()
+            outcomes[name] = {'sha256': digest(source.read_bytes()), 'diagnostic': outcome}
+            compare(f'{name} MAIN unchanged', expected, manifest(main))
+            compare(f'{name} COMMON unchanged', expected, manifest(common))
+        source.write_text('package `sample.rejected`\nclass Rejected { static fun test(): Int }\n', encoding='utf-8')
+        name = 'quoted dotted package'
+        outcome = self.native([accepted, source], main, common, failure='quoted.*identifier').strip()
+        outcomes[name] = {'sha256': digest(source.read_bytes()), 'diagnostic': outcome}
+        compare(f'{name} MAIN unchanged', expected, manifest(main))
+        compare(f'{name} COMMON unchanged', expected, manifest(common))
+        child = folder / 'Child.lime'
+        source.write_text('package sample.rejected\n@Kotlin("child")\nclass Rejected { static fun test(): Int }\n',
+                          encoding='utf-8')
+        child.write_text('package sample.rejected.child\nclass Child { static fun test(): Int }\n',
+                         encoding='utf-8')
+        outcome = self.native([accepted, source, child], main, common, failure='class conflicts with package')
+        outcomes['renamed class conflicts with package'] = {
+            'inputs': file_hashes([source, child], folder), 'diagnostic': outcome.strip(),
+        }
+        compare('class and package collision MAIN unchanged', expected, manifest(main))
+        compare('class and package collision COMMON unchanged', expected, manifest(common))
+        blob_class = folder / 'BlobUse.lime'
+        source.write_text('package sample.re_jected\n@Kotlin("ByteArray") class CustomBytes {}\n', encoding='utf-8')
+        for blob_type in ('Blob', 'Blob?'):
+            blob_class.write_text(f'package sample.rejected\nclass BlobUse {{ static fun test(input: {blob_type}): Int }}\n',
+                                  encoding='utf-8')
+            name = f'aliased ByteArray shadows {blob_type} across normalized package inputs'
+            outcome = self.native([accepted, source, blob_class], main, common, failure='ByteArray.*shadow')
+            outcomes[name] = {'inputs': file_hashes([source, blob_class], folder), 'diagnostic': outcome.strip()}
+            compare(f'{name} MAIN unchanged', expected, manifest(main))
+            compare(f'{name} COMMON unchanged', expected, manifest(common))
+        control = folder / 'RuleControl.lime'
+        control.write_text('package sample.control\nclass RuleControl { static fun enabled(): Boolean }\n',
+                           encoding='utf-8')
+        rules_file = folder / 'kotlin.properties'
+        rule_cases = [
+            ('invalid Kotlin naming format', 'type=lowercamel\n', 'class Rejected { static fun test(): Int }',
+             'format|rule'),
+            ('malformed Kotlin naming escape', 'type.prefix=\\u12x4\n', 'class Rejected { static fun test(): Int }',
+             'unicode|escape|rule'),
+            ('signed Kotlin naming escape', 'type.prefix=\\u+041\n', 'class Rejected { static fun test(): Int }',
+             'unicode|escape|rule'),
+            ('rule produces invalid class name', 'type.prefix=../\n', 'class Rejected { static fun test(): Int }',
+             'name|identifier|prefix|rule'),
+            ('rule produces JNI parameter macro', 'parameter=UPPER_SNAKE_CASE\n',
+             'class Rejected { static fun test(einval: Int): Int }', 'parameter|macro|reserved'),
+            ('rule produces setter parameter macro', 'parameter=lower_snake_case\nparameter.prefix=si\n',
+             'class Rejected {\nstatic property count: Int\n}', 'setter parameter'),
+            ('rule produces reserved accessor', 'getter.prefix=dispose\n',
+             'class Rejected {\nstatic property native_handle: Long { get }\n}', 'accessor|reserved|colli'),
+            ('rule collides with explicit accessor name', 'getter=lower_snake_case\ngetter.prefix=read\n',
+             'class Rejected {\nstatic property count: Int { get }\n@Kotlin("read_count") static fun test(): Int\n}',
+             'accessor|colli'),
+            ('rule collides with widened explicit overload', 'method=lower_snake_case\n',
+             'class Rejected {\n@Kotlin("do_read") static fun test(value: UByte): Int\nstatic fun doRead(value: Short): Int\n}',
+             'signature|overload|colli'),
+            ('rule produces object keyword', 'parameter.prefix=object\n',
+             'class Rejected { static fun test(_: Int, v: Int?): Int }', 'keyword|identif|reserved|name'),
+            ('rule produces nullable jstring typedef shadow', 'parameter.prefix=string\n',
+             'class Rejected { static fun test(_: Int, text: String?): String? }', 'jstring|shadow'),
+            ('rule produces nullable jbyteArray typedef shadow', 'parameter.prefix=byte\n',
+             'class Rejected { static fun test(array: Int, data: Blob?): Blob? }', 'jbyteArray|shadow'),
+            ('rule produces jstring typedef shadow', 'parameter.prefix=string\n',
+             'class Rejected { static fun test(_: Int, text: String): String }', 'jstring|shadow'),
+            ('rule produces jbyteArray typedef shadow', 'parameter.prefix=byte\n',
+             'class Rejected { static fun test(array: Int, data: Blob): Blob }', 'jbyteArray|shadow'),
+            ('rule produces ByteArray local type shadow', 'type.suffix=Array\n',
+             'class byte {}\nclass Rejected { static fun test(): Blob }', 'ByteArray.*shadow'),
+        ]
+        for name, rules, declaration, error in rule_cases:
+            rules_file.write_text(rules, encoding='ascii')
+            source.write_text(f'package sample.rejected\n{declaration}\n', encoding='utf-8')
+            outcome = self.native([control, source], main, common, name_rules=rules_file, failure=error)
+            outcomes[name] = {'inputs': file_hashes([source, rules_file], folder), 'diagnostic': outcome.strip()}
+            compare(f'{name} MAIN unchanged', expected, manifest(main))
+            compare(f'{name} COMMON unchanged', expected, manifest(common))
+        outcome = self.native([control], main, common, name_rules=folder / 'missing.properties',
+                              failure='No such file|does not exist').strip()
+        outcomes['missing Kotlin name rules file'] = {'diagnostic': outcome}
+        compare('missing rules MAIN unchanged', expected, manifest(main))
+        compare('missing rules COMMON unchanged', expected, manifest(common))
+        option_file = folder / 'options.json'
+        option_file.write_text(json.dumps({**DEFAULT_OPTIONS, 'kotlin_internal_package': ['sample', 'rejected']}),
+                               encoding='utf-8')
+        for package, class_name, annotation in [
+            ('sample.rejected', 'jvm_field', ''),
+            ('sample.rejected', 'mutable_list', ''),
+            ('sample.rejected.time', 'comparable', ''),
+            ('sample.rejected.time', 'java_module', '@Kotlin("java")\n'),
+        ]:
+            source.write_text(f'package {package}\n{annotation}class {class_name} {{ static fun test(): Int }}\n',
+                              encoding='utf-8')
+            outcome = self.native([accepted, source], main, common, option_file, failure='shadows a Kotlin runtime type')
+            name = f'runtime type shadowing {class_name}'
+            outcomes[name] = {'input_sha256': digest(source.read_bytes()),
+                              'options_sha256': digest(option_file.read_bytes()), 'diagnostic': outcome.strip()}
+            compare(f'{name} MAIN unchanged', expected, manifest(main))
+            compare(f'{name} COMMON unchanged', expected, manifest(common))
+        for name, payload, error in [
+            ('invalid options', '{', 'json|option'),
+            ('unknown option', json.dumps({**DEFAULT_OPTIONS, 'unknown': True}), 'unknown|option'),
+            ('normalized keyword package',
+             json.dumps({**DEFAULT_OPTIONS, 'kotlin_base_package': ['w_hen']}), 'package|name|reserved'),
+        ]:
+            option_file.write_text(payload, encoding='utf-8')
+            outcome = self.native([accepted], main, common, option_file, failure=error).strip()
+            outcomes[name] = {'sha256': digest(option_file.read_bytes()), 'diagnostic': outcome}
+            compare(f'{name} MAIN unchanged', expected, manifest(main))
+            compare(f'{name} COMMON unchanged', expected, manifest(common))
+        linked_common = folder / 'linked-common'
+        linked_common.symlink_to(common, target_is_directory=True)
+        outcome = self.native([accepted], main, linked_common, failure='symlink').strip()
+        outcomes['symlinked common output'] = {'diagnostic': outcome}
+        compare('symlinked output MAIN unchanged', expected, manifest(main))
+        compare('symlinked output COMMON unchanged', expected, manifest(common))
+        blocked_file = common / 'cpp/include/DurationHash.h'
+        blocked_file.mkdir(parents=True)
+        outcome = self.native([accepted], main, common, failure='output file is a directory').strip()
+        outcomes['common destination is a directory'] = {'diagnostic': outcome}
+        compare('blocked output MAIN unchanged', expected, manifest(main))
+        compare('blocked output COMMON unchanged', expected, manifest(common))
+        print(f'{len(outcomes)} rejected cases leave both output trees unchanged', flush=True)
+        return outcomes
+
+
+def manifest_inputs(folder):
+    return file_hashes((p for p in folder.iterdir() if p.is_file()), folder)
+
+
+def compare(label, expected, actual):
+    missing = sorted(expected.keys() - actual.keys())
+    extra = sorted(actual.keys() - expected.keys())
+    changed = sorted(path for path in expected.keys() & actual.keys() if expected[path] != actual[path])
+    if missing or extra or changed:
+        raise ValueError(f'{label} differs\n  missing: {missing}\n  extra: {extra}\n  changed: {changed}')
+
+
+def main(args, work):
+    oracle = Oracle(args, work)
+    templates = oracle.reference_manifest()
+    original = (HERE / 'ScalarProbe.lime').read_text(encoding='utf-8')
+    custom = (original.replace('sample.binding', 'alternate.binding').replace('ScalarProbe', 'AltProbe')
+              .replace('combine(left_value: Int, right: Int): Int',
+                       'mergePair(initial_value: Long, right: Long): Long'))
+    evidence = {
+        'source_revision': oracle.run('git', 'rev-parse', 'HEAD', cwd=REPO).strip(),
+        'source_status': oracle.run('git', 'status', '--porcelain', cwd=REPO).splitlines(),
+        'rust_source_sha256': file_hashes([RUST / 'Cargo.lock', RUST / 'Cargo.toml', *RUST.joinpath('src').rglob('*.rs')], RUST),
+        'native_binary_sha256': digest(args.binary.read_bytes()),
+        'template_sha256': templates,
+        'jvm_jar_sha256': file_hashes(args.jvm_lib.glob('*.jar'), args.jvm_lib),
+        'Kotlin_lib_sha256': file_hashes(args.kotlin_lib.glob('*.jar'), args.kotlin_lib),
+        'android_jar_sha256': digest(oracle.android_jar.read_bytes()),
+        'fixture_sha256': file_hashes([HERE / name for name in
+                                       ('ScalarProbe.lime', 'Consumer.kt', 'consumer.cpp', 'StaticMembers.lime',
+                                        'StaticMembersConsumer.kt', 'static_members.cpp', 'NamingProbe.lime',
+                                        'NamingConsumer.kt', 'naming_consumer.cpp', 'QuotedNames.lime',
+                                        'QuotedNamesConsumer.kt', 'quoted_names.cpp', 'check',
+                                        'PropertyDocs.lime', 'PropertyDocsConsumer.kt', 'property_docs.cpp',
+                                        'PlatformDocs.lime', 'PlatformDocsConsumer.kt', 'platform_docs.cpp',
+                                        'InlineDocs.lime', 'InlineDocsConsumer.kt', 'inline_docs.cpp',
+                                        'StringProbe.lime', 'StringProbeConsumer.kt', 'string_probe.cpp',
+                                        'BlobProbe.lime', 'BlobProbeConsumer.kt', 'blob_probe.cpp',
+                                        'NullableProbe.lime', 'NullableProbeConsumer.kt', 'nullable_probe.cpp',
+                                        'PropertyProbe.lime', 'PropertyProbeConsumer.kt', 'property_probe.cpp',
+                                        'AliasProbe.lime', 'AliasProbeConsumer.kt', 'alias_probe.cpp',
+                                        'NamedTypes.lime', 'NamedUse.lime', 'NamedUseConsumer.kt', 'named_use.cpp',
+                                        'robolectric-classpath.init.gradle')], HERE),
+        'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
+        'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
+        'java_version': oracle.run(oracle.java, '-version').strip(),
+        'kotlin_version': oracle.run(*oracle.kotlinc, '-version', '-no-stdlib', '-no-reflect').strip(),
+        'host_cpp_version': oracle.run(args.cxx, '--version').strip(),
+        'ndk_package': (args.ndk / 'source.properties').read_text().strip(),
+        'ndk_clang': {target: oracle.run(oracle.ndk_bin / f'{target}-clang++', '--version').strip()
+                      for target in ARCHITECTURES},
+        'ndk_sysroot': str(oracle.ndk_bin.parent / 'sysroot'),
+        'default': oracle.positive('default', original, DEFAULT_OPTIONS,
+                                   'com.example.sample.binding.ScalarProbe',
+                                   ['sample', 'binding', 'ScalarProbe'], 'combine', 'int32_t'),
+        'custom': oracle.positive('custom', custom, CUSTOM_OPTIONS,
+                                  'org.acme.alternate.binding.AltProbe',
+                                  ['outer', 'api', 'alternate', 'binding', 'AltProbe'], 'mergePair', 'int64_t'),
+        'multiple': oracle.repeated_inputs(original),
+        'same_native_base_package': oracle.same_native_base_package(original),
+        'documentation': oracle.documentation(),
+        'property_documentation': oracle.property_documentation(),
+        'platform_documentation': oracle.platform_documentation(),
+        'inline_documentation': oracle.inline_documentation(),
+        'string_methods': oracle.string_methods(),
+        'blob_methods': oracle.blob_methods(),
+        'nullable_methods': oracle.nullable_methods(),
+        'reference_properties': oracle.reference_properties(),
+        'named_types': oracle.named_types(),
+        'static_functional': oracle.static_functional(),
+        'static_members': oracle.static_members(),
+        'explicit_kotlin_names': oracle.explicit_names(),
+        'kotlin_name_rules': oracle.kotlin_name_rules(),
+        'quoted_identifiers': oracle.quoted_names(),
+        'static_member_reference_failures': oracle.static_member_reference_failures(),
+        'widened_reference_collision': oracle.widened_reference_collision(),
+        'nullable_reference_collisions': oracle.nullable_reference_collisions(),
+        'negative': oracle.negatives(original),
+        'commands': oracle.commands,
+    }
+    if args.evidence:
+        args.evidence.write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=lambda value: Path(value).resolve(), default=RUST / 'target/release/ruscodium')
+    parser.add_argument('--jvm-lib', type=lambda value: Path(value).resolve(), default=JVM_LIB)
+    parser.add_argument('--kotlin-lib', type=lambda value: Path(value).resolve(), required=True)
+    parser.add_argument('--junit-jar', type=lambda value: Path(value).resolve(),
+                        help='JUnit 4 jar (defaults to junit-4.13.2.jar in --kotlin-lib)')
+    parser.add_argument('--hamcrest-jar', type=lambda value: Path(value).resolve(),
+                        help='Hamcrest jar (defaults to hamcrest-core-1.3.jar in --kotlin-lib)')
+    parser.add_argument('--robolectric-classpath', type=lambda value: Path(value).resolve(),
+                        help='file listing cached Robolectric runtime jar paths')
+    parser.add_argument('--robolectric-sdk-jars', type=lambda value: Path(value).resolve(),
+                        help='directory containing the Robolectric Android runtime jars')
+    parser.add_argument('--java-home', type=lambda value: Path(value).resolve(), default=os.environ.get('JAVA_HOME'),
+                        required='JAVA_HOME' not in os.environ)
+    parser.add_argument('--android-sdk', type=lambda value: Path(value).resolve(), default=os.environ.get('ANDROID_HOME'),
+                        required='ANDROID_HOME' not in os.environ)
+    parser.add_argument('--ndk', type=lambda value: Path(value).resolve(), default=os.environ.get('ANDROID_NDK_HOME'),
+                        required='ANDROID_NDK_HOME' not in os.environ)
+    parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
+    parser.add_argument('--evidence', type=lambda value: Path(value).resolve())
+    args = parser.parse_args()
+    if bool(args.robolectric_classpath) != bool(args.robolectric_sdk_jars):
+        parser.error('--robolectric-classpath and --robolectric-sdk-jars must be supplied together')
+    return args
+
+
+if __name__ == '__main__':
+    try:
+        with TemporaryDirectory(prefix='ruscodium-android-kotlin-') as work:
+            main(parse_args(), Path(work))
+    except (OSError, ValueError) as exc:
+        sys.exit(f'Android/Kotlin oracle: {exc}')

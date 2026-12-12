@@ -1,0 +1,28 @@
+package sample.binding
+
+class ScalarProbe {
+    static fun echoByte(value: Byte): Byte
+    static fun echoShort(value: Short): Short
+    static fun echoInt(value: Int): Int
+    static fun echoLong(value: Long): Long
+    static fun echoUnsignedByte(value: UByte): UByte
+    static fun echoUnsignedShort(value: UShort): UShort
+    static fun echoUnsignedInt(value: UInt): UInt
+    static fun echoUnsignedLong(value: ULong): ULong
+    static fun echoFloat(value: Float): Float
+    static fun echoDouble(value: Double): Double
+    static fun invert(flag: Boolean): Boolean
+    static fun combine(left_value: Int, right: Int): Int
+    static fun store(value: Long): Void
+    static fun store(flag: Boolean): Void
+    static fun retrieve(): Long
+    static fun dispatch_probe(): Int
+    static fun dispatch_probe(value: Byte): Int
+    static fun dispatch_probe(value: UByte): Int
+    static fun dispatch_probe(value: Int): Int
+    static fun dispatch_probe(value: Long): Int
+    static fun dispatchProbe(value: Float): Int
+    static fun dispatch_probe(value: Double): Int
+    static fun dispatch_probe(value: UInt, flag: Boolean): Int
+    static fun dispatch_probe(flag: Boolean, value: UInt): Int
+}

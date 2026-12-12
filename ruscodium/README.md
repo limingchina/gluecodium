@@ -29,7 +29,8 @@ The JSON has `schema_version: 1`, ordered source files, declarations, type refer
 | Resolution | Global and nested type lookup, explicit imports and all enclosing scopes participate in ambiguity detection. Auxiliary files resolve but are not generated. Duplicate named declarations, duplicate parameter/member names, duplicate signatures including alias equivalents, basic type arity, alias/inheritance cycles, inheritance target kinds, field constructor references, throws target kinds, direct invalid Void positions and non-nullable null defaults are checked. This is a subset of JVM validators; defaults and constant references, platform filtering is incomplete. |
 | JSON | Versioned, deterministic output for a fixed set of canonical input paths. Source paths are absolute, so output differs when inputs are located elsewhere. |
 | C++ | Experimental single `api.hpp`, using LIME package components as C++ namespaces and LIME names as identifiers. Classes/interfaces use virtual methods, virtual destructors and `shared_ptr` references; named constructors become static factory declarations. Struct fields, enums without explicit values, aliases, lambdas, ordinary properties, primitives, strings, blobs, standard containers and nullable values have standalone C++17 mappings. Top-level cross-file dependencies are ordered. No Gluecodium runtime or ABI compatibility is claimed. |
-| Remaining targets | Java/Kotlin/JNI, Swift/CBridge and Dart/FFI are not implemented. |
+| Android/Kotlin | `compile-android-kotlin` generates Kotlin, JNI and C++ for the static scalar, String and Blob bindings described below. |
+| Remaining targets | Java, Swift/CBridge and Dart/FFI are planned backends. |
 
 The preview C++ generator rejects annotations, external descriptors, throws, inheritance, explicit initializers, runtime types (`Date`, `Duration`, `Locale`), references to auxiliary or nested declarations, C++ reserved identifiers, and cyclic by-value dependencies. Some other constructs such as constants, struct instance methods and field constructors are also rejected. Ordered Set elements and Map keys are limited to non-null primitive, string, and enum types; aliases and value types are rejected because their ordering is not established. It renders before creating the output directory, so a backend diagnostic does not leave generated files. Nested declarations can be emitted, but references to them are currently rejected. The output is an API sketch rather than Gluecodium-compatible generated code. Do not use it for production integration.
 
@@ -64,6 +65,149 @@ test results and tested revision.
 The [adapter oracle](tools/frontend-adapter-oracle/README.md) and
 [enum-error oracle](tools/enum-errors-oracle/README.md) retain the earlier
 model projections, source mutations and strict C++ consumers as regressions.
+
+## Android/Kotlin
+
+From the `ruscodium` directory, generate Kotlin bindings, JNI and C++ together.
+
+```sh
+cargo run --release -- compile-android-kotlin \
+  --input tools/android-kotlin-oracle/ScalarProbe.lime \
+  --templates ../gluecodium/src/main/resources/templates \
+  --output out-android --common-output out-android-common
+```
+
+Use `--input` repeatedly for several LIME inputs. With `--common-output`
+omitted, both source sets go to `--output`. The command renders the original
+Mustache templates and runs without a JVM or the Android SDK.
+
+The command supports top-level final classes with static functions over
+primitive scalars, `String` and `Blob`, including nullable parameters and
+results and non-null `Void` returns. Static properties accept the same value
+types, including nullable values. Constants accept non-null primitive scalars.
+Strings use `std::string` carrying JNI modified UTF-8 bytes. `Blob` maps to
+Kotlin `ByteArray` and C++ `std::shared_ptr<std::vector<uint8_t>>`. The JNI
+converters copy the bytes in both directions. An absent optional String or
+Blob produces `null`. A present empty string produces an empty Kotlin string.
+A present Blob with a null native pointer produces an empty Kotlin array.
+Overloads must have distinct
+Kotlin/JVM parameter descriptors after widening unsigned types. For example,
+`UByte` and `Short` both map to Kotlin `Short`, and their nullable forms both
+map to boxed `Short?`. Scalar and nullable scalar overloads are distinct.
+`String` and `String?` (and `Blob` and `Blob?`) share JVM descriptors.
+
+Top-level type aliases may directly name any of the thirteen non-null scalar,
+`String`, and `Blob` types. Their uses may be nullable. Kotlin signatures and
+JVM overload checks use the expanded type. Top-level enums support distinct
+signed 32-bit integer values, including implicit increments, and may appear in
+nullable and non-null static method and property types across input files.
+Enum type and entry names support the same Kotlin naming rules and explicit
+`@Kotlin` names. Alias chains, nullable alias targets, enum aliases, and enum
+values that reference constants or use other expressions remain unsupported.
+
+To generate bindings for types in a different package, pass both files
+to the same invocation. From the `ruscodium` directory, try the example
+used by the [Kotlin consumer](tools/android-kotlin-oracle/NamedUseConsumer.kt).
+
+```sh
+cargo run --release -- compile-android-kotlin \
+  --input tools/android-kotlin-oracle/NamedTypes.lime \
+  --input tools/android-kotlin-oracle/NamedUse.lime \
+  --templates ../gluecodium/src/main/resources/templates \
+  --output out-named
+```
+
+In `out-named/android-kotlin/com/example/app/view/Widget.kt`, the nullable
+`Switch` property generates `isPending(): Boolean?` and `setPending(Boolean?)`.
+The two `setTone` overloads take `Hue` and `Int` as their first arguments.
+`Hue` is the explicit Kotlin name of the LIME enum `Color`. Its nullable
+and non-null forms share a JVM descriptor, so nullability alone cannot
+distinguish overloads.
+
+The original JNI runtime can emit OpenJDK `-Xcheck:jni` warnings for present
+boxed scalar arguments. Its wrapper-value calls do not check for a pending
+exception before later JNI work. The live reference generator exhibits the same
+behavior. Null scalar arguments and nullable String/Blob calls do not produce
+this warning in the reference probe.
+
+Supply the C++ method
+implementations when building the JNI library. An optional `--options` JSON
+file configures the Kotlin packages, C++ namespaces and copyright text.
+
+Plain API prose is supported on classes and static functions, including
+parameter and return descriptions. Start structured descriptions on the same
+line as `@param[name]` or `@return`, or attach prose directly to the
+parameter or return.
+Use `*text*` or `_text_` for emphasis, `**text**` or `__text__` for strong
+emphasis, and single backticks for inline code. Each span fits on one line
+within a single comment section and is separated from adjacent words or spans
+by spaces or punctuation. Code spans preserve payload spaces.
+
+Use `{@Kotlin JVM text}` or `{@Cpp @Kotlin Shared text}` to select
+prose by target. Each inline section uses distinct labels and fits on one
+line. Supported labels are `Cpp`, `Kotlin`, `Java`, `Swift` and `Dart`.
+Each generated target includes untagged prose and sections carrying its label.
+
+Static properties generate explicit Kotlin accessor functions. For
+example, `static property count: UInt` generates `getCount(): Long` and
+`setCount(value: Long)`. Use `{ get }` for a read-only property. The generator
+accepts public, uncached properties and plain prose on properties and their
+accessors. A property declared after a function or constant with the same LIME
+name requires explicit Kotlin names for its accessors.
+
+Structured property comments can use `@value` for the getter return
+and setter parameter, and `@get` and `@set` for accessor descriptions. Each
+tag starts a line with plain prose, and structured comments require one
+`@value`. Use `@description` for additional C++ accessor prose.
+
+Primitive class constants generate `@JvmField` values with upstream
+names and scalar mappings. Use Boolean or decimal numeric literals, or
+floating-point `NaN` and infinities. Finite floats and doubles require a decimal
+point or exponent. Kotlin's emitted `Long` literal range excludes the
+signed minimum and unsigned values above `Long.MAX_VALUE`. Static property
+calls retain the full 64-bit representation.
+
+Supported LIME declarations and package components may use backticks around
+ASCII names that start with a letter and contain only letters, digits and
+underscores. For example, `` static fun `fun`() `` can use `@Kotlin("run")`
+to produce a valid Kotlin name. The generated C++ identifier must also be
+valid. Quote each package component individually.
+
+Use `@Kotlin("name")` or `@Kotlin(Name = "name")` on a supported class,
+type alias, enum, enum entry, static function, parameter, explicit property
+accessor or class constant.
+The new name preserves its spelling, including case and underscores. JNI
+uses the corresponding JVM name and C++ generation uses the original LIME
+name. The annotation accepts one string containing an unescaped ASCII
+Kotlin identifier.
+
+Pass `--kotlin-name-rules FILE` to overlay a Java properties file on the
+upstream Kotlin naming defaults. The supported formats are
+`UpperCamelCase`, `lowerCamelCase`, `UPPER_SNAKE_CASE`, and
+`lower_snake_case`. Properties such as `type.suffix`,
+`parameter.prefix`, and `getter.prefix.boolean` configure affixes.
+Explicit `@Kotlin` names take precedence over the file. The resulting Kotlin
+names must be unescaped ASCII identifiers. A file containing an unpaired
+UTF-16 surrogate escape is rejected even if the entry is unused.
+
+```json
+{
+  "schema": "gluecodium.android-kotlin.options",
+  "version": 1,
+  "kotlin_base_package": ["com", "example"],
+  "kotlin_internal_package": [],
+  "cpp_root_namespace": [],
+  "cpp_internal_namespace": [],
+  "copyright_header": null
+}
+```
+
+The [Android/Kotlin plan](ANDROID_KOTLIN_PLAN.md) and
+[task list](ANDROID_KOTLIN_TASKS.md) define the admitted input and wider
+roadmap. The [oracle](tools/android-kotlin-oracle/README.md) compares whole
+output trees with the JVM generator and builds and runs the JNI consumer.
+
+## Performance
 
 The [original performance experiment](PERFORMANCE.md) compares real Kotlin/JVM and
 release Rust C++ pipelines with matched outputs, fresh-process runtime, CPU and

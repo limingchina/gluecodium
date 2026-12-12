@@ -984,7 +984,8 @@ and [machine-readable evidence](tools/cpp-completion/results/m16-evidence.json).
 
 - [ ] Complete every upstream semantic validator, filters/tags, documentation
   parser and warning/strict modes.
-- [ ] Java/Kotlin plus JNI and Android runtime parity.
+- [ ] Java/Kotlin plus JNI and Android runtime parity. See the
+  [Android/Kotlin tasks](ANDROID_KOTLIN_TASKS.md) for the current work.
 - [ ] Swift plus CBridge and Apple runtime parity.
 - [ ] Dart plus FFI and Dart runtime parity.
 - [ ] Options files/all flags, output caching, split outputs and build-system

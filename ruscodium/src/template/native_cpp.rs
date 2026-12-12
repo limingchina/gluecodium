@@ -2,6 +2,7 @@
 #[path = "native_cpp_rules.rs"]
 mod rules;
 pub use rules::parse_cpp_properties;
+pub(crate) use rules::parse_properties;
 pub(crate) fn validate_cpp_name_rules(rules: &BTreeMap<String, String>) -> Result<(), String> {
     rules::validate(rules)
 }

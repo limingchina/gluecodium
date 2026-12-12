@@ -1,5 +1,5 @@
 //! Native LIME to the existing C++ compatibility generator.
-mod docs;
+pub(crate) mod docs;
 use crate::{cpp_generation, Decl, Model, TypeRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
