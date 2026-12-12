@@ -99,6 +99,16 @@ options, and naming rules. A second enum exercises signed 32-bit limits,
 documented entries and mixed overloads. Mixed-input negatives cover alias chains, nullable
 targets, enum aliases, duplicate values, overflow, and signature collisions.
 
+The struct fixture compares complete live output trees for cross-package struct
+references, all 13 supported builtins, direct aliases and enums. It checks
+required and nullable fields, implicit required-field and zero-argument
+constructors, Kotlin field and struct renames and documentation. The consumer
+round-trips mutable structs through nullable and required methods, overloads
+and static properties, including copies. Variants exercise type and nullability
+mutations, naming rules and custom options. Mixed-input negatives verify clean
+rejection of unsupported struct shapes and signature collisions. Explicit
+field defaults, struct-valued fields and explicit constructors remain deferred.
+
 Run from the repository root on Linux x86-64 with Rust, Python 3, Java 17, a
 host C++17 compiler, Android SDK API 31 and Android NDK 24.0.8215888. Build the
 JVM distribution with `./gradlew :gluecodium:installDist`. Pass the directory
@@ -124,7 +134,7 @@ Hamcrest from the same directory by default. Supply standalone jars with
 After running the upstream Robolectric suite once, use its cached dependencies
 to run the 47 selected upstream tests and the static-member, property-documentation,
 platform-documentation, inline-documentation, String, Blob, explicit-name,
-configured naming-rule, quoted-name, nullable, property, and named-type consumers under Robolectric.
+configured naming-rule, quoted-name, nullable, property, named-type, and struct consumers under Robolectric.
 The oracle compiles the selected tests and application with a temporary
 `BuildConfig` pointing at each host library. From the repository root, set
 `FUNCTIONAL_MAVEN_LOCAL` to the Maven local repository used for the upstream

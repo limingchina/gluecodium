@@ -1439,6 +1439,88 @@ class AliasProbe {
         print('named types: whole trees match, JNI runtime passes, and both Android links pass', flush=True)
         return {'outputs': files, 'variants': variants, 'cross_package': {'outputs': cross_files, **cross_runtime}, **runtime}
 
+    def structs(self):
+        folder = self.work / 'structs'
+        folder.mkdir()
+        types, use = HERE / 'StructTypes.lime', HERE / 'StructUse.lime'
+        original = types.read_text(encoding='utf-8')
+        files, jvm, native = self.compare_generation(folder, [types, use], DEFAULT_OPTIONS)
+        flat = folder / 'flat'
+        self.run(self.args.binary, 'compile-android-kotlin', '--input', types, '--input', use,
+                 '--templates', TEMPLATES, '--output', flat, cwd=folder, env={'PATH': ''})
+        compare('struct flat output without Java', files['MAIN'] | files['COMMON'], manifest(flat))
+        variants = {}
+        for name, content, options in (
+            ('field-type', original.replace('width: Byte', 'width: Short'), DEFAULT_OPTIONS),
+            ('field-nullability', original.replace('optional_int: Int?', 'optional_int: Int'), DEFAULT_OPTIONS),
+            ('field-doc', original.replace('The renamed width.', 'Changed *width* documentation.'), DEFAULT_OPTIONS),
+            ('field-rename', original.replace('widthValue', 'spanValue'), DEFAULT_OPTIONS),
+            ('struct-rename', original.replace('"Record"', '"Entry"'), DEFAULT_OPTIONS),
+            ('enum-value', original.replace('green = 3', 'green = 8'), DEFAULT_OPTIONS),
+            ('custom', original, CUSTOM_OPTIONS),
+            ('rules', original, DEFAULT_OPTIONS),
+        ):
+            case = folder / name
+            case.mkdir()
+            source = case / types.name
+            source.write_text(content, encoding='utf-8')
+            rules = None
+            if name == 'rules':
+                rules = case / 'rules.properties'
+                rules.write_text('type.prefix=New\nfield.prefix=item\nmethod.prefix=call\n', encoding='ascii')
+            outputs, _, _ = self.compare_generation(case, [source, use], options, rules)
+            if outputs['MAIN'] == files['MAIN']:
+                raise ValueError(f'struct {name} did not change MAIN')
+            variants[name] = {'inputs': manifest_inputs(case), 'outputs': outputs}
+        prefix = 'Java_com_example_app_records_Store_'
+        exports = {prefix + name for name in ('echo__Lcom_example_transport_records_Record_2', 'echo__I',
+                   'optional', 'maybe', 'getCurrent', 'setCurrent', 'getRequired', 'setRequired')}
+        runtime = self.binding_runtime(folder, jvm, native, HERE / 'StructUseConsumer.kt',
+                                       HERE / 'struct_use.cpp', exports, warnings=self.struct_warnings)
+        for label in ('jvm', 'native'):
+            classes = folder / f'{label}-build/classes'
+            descriptors = {}
+            for name in ('com.example.transport.records.Record', 'com.example.transport.records.Maybe',
+                         'com.example.app.records.Store'):
+                descriptors[name] = self.run(self.javap, '-classpath', classes, '-s', name)
+            record = descriptors['com.example.transport.records.Record']
+            for signature in ('B', 'S', 'I', 'J', 'Z', 'F', 'D', 'Ljava/lang/String;', '[B',
+                              'Lcom/example/transport/records/Tone;', 'Ljava/lang/Integer;', 'Ljava/lang/Long;',
+                              '(BSSIIJJJZFDLjava/lang/String;[BJLcom/example/transport/records/Tone;)V'):
+                if 'descriptor: ' + signature not in record:
+                    raise ValueError(f'missing struct descriptor {signature}')
+            if 'descriptor: ()V' not in descriptors['com.example.transport.records.Maybe']:
+                raise ValueError('missing all-nullable struct no-argument constructor')
+            for signature in ('(Lcom/example/transport/records/Record;)Lcom/example/transport/records/Record;',
+                              '(I)Lcom/example/transport/records/Record;',
+                              '()Lcom/example/transport/records/Record;',
+                              '(Lcom/example/transport/records/Record;)V'):
+                if 'descriptor: ' + signature not in descriptors['com.example.app.records.Store']:
+                    raise ValueError(f'missing struct use descriptor {signature}')
+            runtime[label]['javap'] = descriptors
+        if runtime['jvm']['javap'] != runtime['native']['javap']:
+            raise ValueError('struct JVM descriptors differ')
+        print('structs: whole trees match, JNI runtime passes, and both Android links pass', flush=True)
+        return {'outputs': files, 'variants': variants, **runtime}
+
+    def struct_warnings(self, output):
+        # Upstream boxed primitive conversion omits exception checks; enforce its fingerprint.
+        pattern = re.compile(r'WARNING in native method: JNI call made without checking exceptions when required to from (Call(?:Int|Long)MethodV)\n\s+at com\.example\.app\.records\.Store\.(\w+)\(Native Method\)')
+        matches = pattern.findall(output)
+        if output.count('WARNING') != len(matches) or re.search(r'FATAL ERROR|JNI DETECTED ERROR|Exception in thread', output):
+            raise ValueError(f'unexpected struct CheckJNI diagnostic: {output}')
+        counts = {}
+        for call, method in matches:
+            if method not in ('echo', 'optional', 'maybe', 'setCurrent', 'setRequired'):
+                raise ValueError(f'unexpected struct warning {call} in {method}')
+            key = f'{call} {method}'
+            counts[key] = counts.get(key, 0) + 1
+        expected = {'CallLongMethodV echo', 'CallIntMethodV echo', 'CallIntMethodV optional',
+                    'CallIntMethodV maybe', 'CallIntMethodV setCurrent', 'CallIntMethodV setRequired'}
+        if set(counts) != expected or any(count < 1 or count > 20 for count in counts.values()):
+            raise ValueError(f'unexpected struct CheckJNI fingerprint: {counts}')
+        return counts
+
     def nullable_reference_collisions(self):
         folder = self.work / 'nullable-reference-collisions'
         folder.mkdir()
@@ -1546,6 +1628,18 @@ class ShadowedProperty {
             (directory / 'sentinel').write_text('preserve this output\n', encoding='utf-8')
         expected = manifest(main)
         cases = {
+            'empty struct': ('struct Rejected {}', 'struct|field|empty'),
+            'explicit struct default': ('struct Rejected { value: Int = 1 }', 'struct|field|default'),
+            'explicit null struct default': ('struct Rejected { value: Int? = null }', 'default'),
+            'explicit field constructor': ('struct Rejected { value: Int\nfield constructor(value) }', 'struct|field|constructor'),
+            'struct with immutable fields': ('@Immutable struct Rejected { value: Int }', 'annotat|unsupported|immutable'),
+            'struct-valued field': ('struct Other { value: Int }\nstruct Rejected { other: Other }', 'struct|field|type'),
+            'nullable struct-valued field': ('struct Other { value: Int }\nstruct Rejected { other: Other? }', 'struct|field|type'),
+            'struct collection field': ('struct Rejected { values: List<Int> }', 'struct|field|type'),
+            'struct name collision': ('struct Rejected { some_value: Int someValue: Int }', 'struct|field|collision|duplicate'),
+            'struct renamed field collision': ('struct Rejected { @Kotlin("same") one: Int @Kotlin("same") two: Int }', 'struct|field|collision|duplicate'),
+            'struct nullable overload collision': ('struct Item { value: Int }\nclass Rejected { static fun test(v: Item): Int static fun test(v: Item?): Int }', 'collision|overload|signature'),
+            'struct method': ('struct Rejected { value: Int fun test(): Int }', 'struct|method|field'),
             'nullable Void result': ('class Rejected { static fun test(): Void? }', 'void|nullable|type'),
             'nullable constant': ('class Rejected {\nconst value: Int? = 1\n}', 'constant|nullable|type'),
             'nullable named type': ('class Other {}\nclass Rejected { static fun test(value: Other?): Int }', 'class|type|nullable'),
@@ -1895,6 +1989,7 @@ def main(args, work):
                                         'PropertyProbe.lime', 'PropertyProbeConsumer.kt', 'property_probe.cpp',
                                         'AliasProbe.lime', 'AliasProbeConsumer.kt', 'alias_probe.cpp',
                                         'NamedTypes.lime', 'NamedUse.lime', 'NamedUseConsumer.kt', 'named_use.cpp',
+                                        'StructTypes.lime', 'StructUse.lime', 'StructUseConsumer.kt', 'struct_use.cpp',
                                         'robolectric-classpath.init.gradle')], HERE),
         'robolectric_classpath_sha256': {str(p): digest(p.read_bytes()) for p in oracle.robolectric_jars},
         'robolectric_sdk_sha256': manifest(args.robolectric_sdk_jars) if args.robolectric_sdk_jars else {},
@@ -1922,6 +2017,7 @@ def main(args, work):
         'nullable_methods': oracle.nullable_methods(),
         'reference_properties': oracle.reference_properties(),
         'named_types': oracle.named_types(),
+        'structs': oracle.structs(),
         'static_functional': oracle.static_functional(),
         'static_members': oracle.static_members(),
         'explicit_kotlin_names': oracle.explicit_names(),
