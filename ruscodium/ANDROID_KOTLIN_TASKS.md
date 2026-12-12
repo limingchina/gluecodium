@@ -563,20 +563,20 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A3e top-level type aliases and enumerations
 
-- [ ] Commit the plan and task list before implementation.
-- [ ] Generate direct builtin aliases and expand their Kotlin/JNI uses while
+- [x] Commit the plan and task list before implementation.
+- [x] Generate direct builtin aliases and expand their Kotlin/JNI uses while
   preserving nullable references, C++ spellings and overload safety.
-- [ ] Render plain top-level enums and both JNI conversion files through
+- [x] Render plain top-level enums and both JNI conversion files through
   the original templates. Verify numeric values, names and imports.
-- [ ] Support static methods and properties with aliases and enums, including
+- [x] Support static methods and properties with aliases and enums, including
   nullable use sites, overloads and cross-package references.
-- [ ] Guard named type, enum value, output and signature collisions and verify
+- [x] Guard named type, enum value, output and signature collisions and verify
   rejected mixed inputs preserve both output trees.
-- [ ] Compare complete live JVM file trees, custom options and mutations.
+- [x] Compare complete live JVM file trees, custom options and mutations.
   Check Java-free generation from a separate directory.
-- [ ] Verify Kotlin descriptors, host JNI, offline Robolectric and Android
+- [x] Verify Kotlin descriptors, host JNI, offline Robolectric and Android
   API 24 links and exports for arm64-v8a and x86_64.
-- [ ] Complete independent review, release verification, retained C++ checks,
+- [x] Complete independent review, release verification, retained C++ checks,
   usage documentation and evidence, then update stacked PR #15.
 
 ## Deferred Android/Kotlin parity
@@ -586,10 +586,10 @@ Keep later-stage items open until their broader acceptance gates pass.
   property documentation beyond A2g/A2h, and broader property and constant
   forms. Duplicate type disambiguation depends on named type-reference
   coverage in A3/A4.
-- [ ] Complete A3 beyond A3d with nullable and String/Blob
-  constants, broader nullable and String/Blob APIs, type aliases,
-  enums, structs/defaults/field constructors, collections, Date/Duration/Locale
-  and their converters.
+- [ ] Complete A3 beyond A3e with nullable, String/Blob and named constants,
+  broader nullable and String/Blob APIs, alias chains, nullable alias targets,
+  aliases of named types, enum value aliases, structs/defaults/field constructors,
+  collections, Date/Duration/Locale and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
   wrapper-cache/no-cache ownership, equality and type repository behavior.
 - [ ] A5: Lambdas/listeners/proxies, errors/exceptions, external converters,
@@ -888,3 +888,25 @@ Keep later-stage items open until their broader acceptance gates pass.
   all-target Clippy, 195 Rust tests, 53 Python tests and the 318-template and
   41-render-fixture checks passed. Both C++ paths matched 1,878 smoke and
   1,160 functional files, with the two expected strict validation failures.
+- A3e release verification on clean `640d775fb` matched 5,300 files across
+  84 live JVM comparisons. Ten cases cover builtin aliases, signed enum
+  limits and implicit values, documentation, renamed entries, custom options,
+  naming rules, mixed overloads and cross-package imports. Generation also
+  passed with an empty `PATH` and all 207 rejected inputs preserved
+  both output trees.
+  [A3e release evidence](tools/android-kotlin-oracle/results/a3e-evidence.json)
+- The two new consumers passed host JNI and offline Robolectric for both
+  generators. They check all thirteen alias targets, nullable parameters and
+  properties, enum identity and overloaded calls. The boxed scalar alias
+  probe reproduced the JVM generator's 11 existing CheckJNI warnings. Both
+  generators passed 60 offline tests each, including 47 selected upstream
+  tests. Native output linked for API 24 on `arm64-v8a` and `x86_64` with
+  verified JNI exports. Device and emulator execution remain open.
+- Independent Sol 6.1 xhigh review found Kotlin conflicts involving enum
+  name `Companion` and entries named `name`, `ordinal` and `JvmField`.
+  Validation and regression tests now cover all four. Test-only commit
+  `bd196d084` updates the previous rejection of nullable alias uses and
+  checks rendered overload signatures. Formatting, all-target
+  Clippy, 201 Rust tests, 53 Python tests, 318 installed templates and 41
+  render fixtures passed. Both C++ paths matched 1,878 smoke and 1,160
+  functional files, with two expected strict validation failures.
