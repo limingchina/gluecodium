@@ -124,6 +124,51 @@ The two `setTone` overloads take `Hue` and `Int` as their first arguments.
 and non-null forms share a JVM descriptor, so nullability alone cannot
 distinguish overloads.
 
+### Mutable structs
+
+A top-level struct can contain one or more scalar, String, Blob, direct
+builtin alias or enum fields. Use it as a nullable or non-null static method
+parameter, result or property. Kotlin exposes each field as a mutable
+`@JvmField`. The generated constructor takes required fields in declaration
+order. Nullable fields start at `null`. A struct with only nullable fields
+has a zero-argument constructor.
+
+```lime
+package sample
+struct Point {
+    x: Double
+    label: String?
+    y: Double
+}
+class Geometry {
+    static fun mirror(point: Point): Point
+}
+```
+
+Save this as `Point.lime` and use `--input Point.lime` with the command
+above. After implementing and loading the native library, call it from Kotlin
+with the default package settings.
+
+```kotlin
+import com.example.sample.Geometry
+import com.example.sample.Point
+
+fun mirrorLabeledPoint(): Point {
+    val point = Point(1.0, 2.0)
+    point.label = "start"
+    return Geometry.mirror(point)
+}
+```
+
+JNI converts these records by value. Changing a returned record does
+not update a stored native value. Explicit defaults, explicit constructors,
+immutable structs, nested structs, struct-valued fields and methods on
+structs remain unsupported. For a complete example, see the
+[struct definitions](tools/android-kotlin-oracle/StructTypes.lime) and
+[static API](tools/android-kotlin-oracle/StructUse.lime).
+
+### Runtime and documentation
+
 The original JNI runtime can emit OpenJDK `-Xcheck:jni` warnings for present
 boxed scalar arguments. Its wrapper-value calls do not check for a pending
 exception before later JNI work. The live reference generator exhibits the same
@@ -174,8 +219,8 @@ to produce a valid Kotlin name. The generated C++ identifier must also be
 valid. Quote each package component individually.
 
 Use `@Kotlin("name")` or `@Kotlin(Name = "name")` on a supported class,
-type alias, enum, enum entry, static function, parameter, explicit property
-accessor or class constant.
+type alias, enum, enum entry, struct, field, static function, parameter,
+explicit property accessor or class constant.
 The new name preserves its spelling, including case and underscores. JNI
 uses the corresponding JVM name and C++ generation uses the original LIME
 name. The annotation accepts one string containing an unescaped ASCII

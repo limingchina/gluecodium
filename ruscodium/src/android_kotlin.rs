@@ -299,6 +299,7 @@ fn name(s: &str, upper: bool) -> Result<String, String> {
 enum TypePosition {
     Constant,
     Property,
+    Field,
     MethodParameter,
     MethodReturn,
 }
@@ -360,6 +361,7 @@ fn effective_type<'a>(
             Ok(target)
         }
         "enum" => Ok(t),
+        "struct" if position != TypePosition::Field => Ok(t),
         _ => Err(format!("unsupported Android/Kotlin type {}", t.name)),
     }
 }
@@ -462,25 +464,88 @@ fn validate_enum(
     Ok(())
 }
 
+// Nullable fields default to null and do not appear in the Kotlin constructor.
+fn validate_struct(
+    d: &Decl,
+    rules: &BTreeMap<String, String>,
+    named: &NamedTypes<'_>,
+    class_name: &str,
+    cpp_class_name: &str,
+) -> Result<(), String> {
+    if d.ty.is_some() || !d.params.is_empty() || d.throws.is_some() || d.children.is_empty() {
+        return Err("unsupported struct".into());
+    }
+    let mut kotlin_fields = BTreeSet::new();
+    let mut cpp_fields = BTreeSet::new();
+    // The JVM includes the receiver in its limit of 255 parameter slots.
+    let mut slots = 1usize;
+    for field in &d.children {
+        let explicit = plain(field, true)?;
+        documentation(field, DocumentationKind::Plain)?;
+        if field.kind != "field"
+            || !field.modifiers.is_empty()
+            || !field.parents.is_empty()
+            || !field.params.is_empty()
+            || !field.children.is_empty()
+            || field.throws.is_some()
+            || !field.return_docs.is_empty()
+        {
+            return Err("unsupported struct field".into());
+        }
+        let t = field.ty.as_ref().ok_or("missing field type")?;
+        let effective = effective_type(t, TypePosition::Field, named)?;
+        if !t.nullable {
+            let descriptor = type_descriptor(t, effective, named)?;
+            slots += if descriptor == "J" || descriptor == "D" {
+                2
+            } else {
+                1
+            };
+        }
+        let kotlin = match explicit {
+            Some(n) => n,
+            None => kotlin_name(rules, "field", &field.name, false)?,
+        };
+        let cpp = crate::template::native_cpp::cpp_rule_name(
+            &BTreeMap::new(),
+            "field",
+            &field.name,
+            false,
+        )?;
+        if kotlin == class_name || !kotlin_fields.insert(kotlin.clone()) {
+            return Err(format!("colliding Kotlin struct field: {kotlin}"));
+        }
+        if !identifier(&field.name)
+            || !safe_cpp_member(&cpp)
+            || cpp == cpp_class_name
+            || !cpp_fields.insert(cpp.clone())
+        {
+            return Err(format!("reserved or colliding C++ struct field: {cpp}"));
+        }
+    }
+    if slots > 255 {
+        return Err("JVM constructor parameter slot limit exceeded".into());
+    }
+    Ok(())
+}
+
 fn safe_jni_parameter(name: &str) -> bool {
+    // These names are used for generated JNI arguments, but are valid fields.
+    safe_cpp_member(name)
+        && !matches!(
+            name,
+            "nativeHandle" | "tag" | "_jenv" | "_jinstance" | "_result"
+        )
+}
+
+fn safe_cpp_member(name: &str) -> bool {
     crate::cpp_generation::cpp_identifier(name)
         && !jni_parameter_macros::contains(name)
         && !constant_macro(name)
         && !name.starts_with("__")
         && !(name.starts_with('_') && name.as_bytes().get(1).is_some_and(u8::is_ascii_uppercase))
         && ![
-            "nativeHandle",
-            "tag",
-            "_jenv",
-            "_jinstance",
-            "_result",
-            "int8_t",
-            "uint8_t",
-            "int16_t",
-            "uint16_t",
-            "int32_t",
-            "uint32_t",
-            "int64_t",
+            "int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t", "int64_t",
             "uint64_t",
         ]
         .contains(&name)
@@ -986,11 +1051,9 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
     {
         let package = format!("{base_package}.{}", file.package.replace('_', ""));
         insert_package_paths(&mut package_paths, &package);
-        if file
-            .declarations
-            .iter()
-            .any(|d| d.kind == "enum" || d.children.iter().any(|c| c.kind == "const"))
-        {
+        if file.declarations.iter().any(|d| {
+            d.kind == "enum" || d.kind == "struct" || d.children.iter().any(|c| c.kind == "const")
+        }) {
             constant_packages.insert(package);
         }
         if file.declarations.iter().any(|class| {
@@ -1000,7 +1063,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     .as_ref()
                     .is_some_and(|t| t.builtin && t.name == "Blob"))
                 || class.children.iter().any(|member| {
-                    (member.kind == "fun" || member.kind == "property")
+                    (member.kind == "fun" || member.kind == "property" || member.kind == "field")
                         && (member.ty.as_ref().is_some_and(|t| {
                             effective_type(t, TypePosition::Property, &named).is_ok_and(
                                 |effective| effective.builtin && effective.name == "Blob",
@@ -1048,11 +1111,15 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
             let mut check = || -> Result<(), String> {
                 let explicit_class_name = plain(class, true)?;
                 documentation(class, DocumentationKind::Plain)?;
-                if !matches!(class.kind.as_str(), "class" | "enum" | "typealias")
-                    || !class.modifiers.is_empty()
+                if !matches!(
+                    class.kind.as_str(),
+                    "class" | "enum" | "typealias" | "struct"
+                ) || !class.modifiers.is_empty()
                     || !class.parents.is_empty()
                 {
-                    return Err("expected a top-level final class, enum or type alias".into());
+                    return Err(
+                        "expected a top-level final class, enum, struct or type alias".into(),
+                    );
                 }
                 let cpp_class_name = name(&class.name, true)?;
                 if !crate::cpp_generation::cpp_identifier(&cpp_class_name) {
@@ -1167,7 +1234,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             .resolved
                             .as_ref()
                             .and_then(|r| named.get(r))
-                            .filter(|n| n.decl.kind == "enum")
+                            .filter(|n| n.decl.kind == "enum" || n.decl.kind == "struct")
                         {
                             let identity = t.resolved.as_ref().ok_or("unresolved type")?;
                             if n.kotlin_name == class_name
@@ -1188,10 +1255,14 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 if uses_blob && referenced_types.contains_key("ByteArray") {
                     return Err("referenced type ByteArray shadows the Kotlin Blob type".into());
                 }
-                if class.children.iter().any(|d| d.kind == "const")
+                if (class.kind == "struct" || class.children.iter().any(|d| d.kind == "const"))
                     && referenced_types.contains_key("JvmField")
                 {
                     return Err("referenced type JvmField shadows the Kotlin annotation".into());
+                }
+                if class.kind == "struct" {
+                    validate_struct(class, &rules, &named, &class_name, &cpp_class_name)?;
+                    return Ok(());
                 }
                 let mut methods = BTreeSet::new();
                 let mut cpp_methods = BTreeSet::new();
@@ -1407,6 +1478,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     let mut params = BTreeSet::new();
                     let mut cpp_params = BTreeSet::new();
                     let mut signature = String::new();
+                    let mut slots = 1usize;
                     let mut cpp_signature = Vec::new();
                     for param in &method.params {
                         let explicit_param_name = plain(param, true)?;
@@ -1451,6 +1523,11 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                                 "reserved or colliding C++ parameter name: {cpp_param}"
                             ));
                         }
+                        slots += if descriptor == "J" || descriptor == "D" {
+                            2
+                        } else {
+                            1
+                        };
                         signature.push_str(&descriptor);
                         cpp_signature.push((
                             if effective.builtin {
@@ -1460,6 +1537,9 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             },
                             param_type.nullable,
                         ));
+                    }
+                    if slots > 255 {
+                        return Err("JVM function parameter slot limit exceeded".into());
                     }
                     if params.iter().any(|p| params.contains(&format!("j{p}"))) {
                         return Err("JNI parameter and local name collision".into());
@@ -1491,8 +1571,8 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-// Collect named enumeration dependencies through the public members of a class.
-fn android_enum_dependencies(
+// Collect named dependencies through public members and struct fields.
+fn android_named_dependencies(
     graph: &crate::template::Graph,
     element: &serde_json::Value,
 ) -> Result<Vec<serde_json::Value>, String> {
@@ -1503,6 +1583,18 @@ fn android_enum_dependencies(
             .ok_or_else(|| format!("missing {key}"))
     };
     let mut refs = Vec::new();
+    let kind = element
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|id| graph.nodes.get(id))
+        .ok_or("missing element")?
+        .class
+        .as_str();
+    if kind.ends_with(".LimeStruct") {
+        for field in get(element, "fields")?.as_array().ok_or("invalid fields")? {
+            refs.push(get(field, "typeRef")?);
+        }
+    }
     for function in get(element, "functions")?
         .as_array()
         .ok_or("invalid functions")?
@@ -1533,7 +1625,9 @@ fn android_enum_dependencies(
             .get(id)
             .ok_or("missing target")?
             .class
-            .ends_with(".LimeEnumeration")
+            .rsplit('.')
+            .next()
+            .is_some_and(|kind| matches!(kind, "LimeEnumeration" | "LimeStruct"))
         {
             result.insert(id.to_owned(), typ);
         }
@@ -1617,40 +1711,63 @@ pub fn generate(
         job.get("absent_properties"),
     )?;
     crate::cpp_generation::derive_enumerator_values(&mut graph)?;
-    // These derived getters have fixed values after the A1 inheritance and
-    // constructor guard. Keep the adapter's canonical node identities.
-    for node in graph.nodes.values_mut() {
-        if node.class.ends_with(".LimeEnumeration") {
-            let enumerators = node
-                .properties
-                .get("enumerators")
-                .cloned()
-                .ok_or("missing enumerators")?;
-            node.properties
-                .insert("uniqueEnumerators".into(), enumerators);
-            node.properties.insert("aliasEnumerators".into(), json!([]));
-            node.properties.insert("property".into(), Value::Null);
+    // Derive template properties on the canonical graph after validating the
+    // supported declarations. None of these types owns an explicit constructor.
+    let mut structs = Vec::new();
+    for (id, node) in &mut graph.nodes {
+        match node.class.rsplit('.').next().unwrap_or_default() {
+            "LimeEnumeration" => {
+                let enumerators = node
+                    .properties
+                    .get("enumerators")
+                    .cloned()
+                    .ok_or("missing enumerators")?;
+                node.properties
+                    .insert("uniqueEnumerators".into(), enumerators);
+                node.properties.insert("aliasEnumerators".into(), json!([]));
+            }
+            "LimeEnumerator" => {
+                node.properties.insert("isAlias".into(), json!(false));
+            }
+            "LimeClass" => {
+                node.properties.insert("parentClass".into(), Value::Null);
+                node.properties.insert("parentInterfaces".into(), json!([]));
+                node.properties.insert("constructors".into(), json!([]));
+                node.properties.insert("isNarrow".into(), json!(false));
+            }
+            "LimeStruct" => {
+                structs.push(id.clone());
+                node.properties.insert("constructors".into(), json!([]));
+            }
+            "LimeField" | "LimeTypeAlias" | "LimeConstant" => {}
+            _ => continue,
         }
-        if node.class.ends_with(".LimeEnumerator") {
-            node.properties.insert("isAlias".into(), json!(false));
+        // KotlinDocComment also serves accessors. These nodes have no enclosing property.
+        node.properties.insert("property".into(), Value::Null);
+    }
+    // The adapter represents implicit nullable defaults as LimeValue$Null
+    // references. Only fields without a default are constructor parameters.
+    for id in structs {
+        let item = json!({"$ref": id});
+        let fields = graph.property(&item, "fields")?.ok_or("missing fields")?;
+        let mut initialized = Vec::new();
+        let mut uninitialized = Vec::new();
+        for field in fields.as_array().ok_or("invalid fields")? {
+            if graph
+                .property(field, "defaultValue")?
+                .ok_or("missing field default")?
+                .is_null()
+            {
+                uninitialized.push(field.clone());
+            } else {
+                initialized.push(field.clone());
+            }
         }
-        if node.class.ends_with(".LimeEnumerator") || node.class.ends_with(".LimeTypeAlias") {
-            node.properties.insert("property".into(), Value::Null);
-        }
-        if node.class.ends_with(".LimeConstant") {
-            // KotlinDocComment also serves property accessors; a constant has
-            // no enclosing property in the JVM model.
-            node.properties.insert("property".into(), Value::Null);
-        }
-        if node.class.ends_with(".LimeClass") {
-            node.properties.insert("parentClass".into(), Value::Null);
-            node.properties.insert("parentInterfaces".into(), json!([]));
-            node.properties.insert("constructors".into(), json!([]));
-            node.properties.insert("isNarrow".into(), json!(false));
-            // KotlinDocComment also serves property accessors. Classes have
-            // no enclosing property, which is absent in the JVM model.
-            node.properties.insert("property".into(), Value::Null);
-        }
+        let node = graph.nodes.get_mut(&id).ok_or("missing struct")?;
+        node.properties
+            .insert("initializedFields".into(), json!(initialized));
+        node.properties
+            .insert("uninitializedFields".into(), json!(uninitialized));
     }
     let returns: Vec<_> = graph
         .nodes
@@ -1772,7 +1889,9 @@ pub fn generate(
             if import_package != package {
                 imports.insert(format!("{}.NativeBase", full_internal.join(".")));
             }
-            for dep in android_enum_dependencies(&graph, element)? {
+        }
+        if matches!(kind, "LimeClass" | "LimeStruct") {
+            for dep in android_named_dependencies(&graph, element)? {
                 let dep_package = android_named_path(&graph, &dep, options, &rules)?.package;
                 if dep_package != package {
                     let dep_name = crate::template::native_android::effective_class_name(
@@ -1784,11 +1903,12 @@ pub fn generate(
         }
         let content = match kind {
             "LimeClass" => "kotlin/KotlinClass",
+            "LimeStruct" => "kotlin/KotlinStruct",
             "LimeEnumeration" => "kotlin/KotlinEnumeration",
             "LimeTypeAlias" => "kotlin/KotlinTypeAlias",
             _ => return Err(format!("unsupported element {kind}")),
         };
-        let data = json!({"model":element,"modelName":raw_name,"contentTemplate":content,"package":package,"imports":imports,"optimizedLists":{},"optInAnnotationString":null,"internalApiAnnotation":null,"internalApiAnnotationClassPath":null,"noAttributes":false,"override":false,"isInterface":false,"isStructure":false,"isCached":false});
+        let data = json!({"model":element,"modelName":raw_name,"contentTemplate":content,"package":package,"imports":imports,"optimizedLists":{},"optInAnnotationString":null,"internalApiAnnotation":null,"internalApiAnnotationClassPath":null,"noAttributes":false,"override":false,"isInterface":false,"isStructure":kind == "LimeStruct","isCached":false});
         let contents = renderer
             .render("kotlin/KotlinFile", data)
             .map_err(|e| format!("Kotlin {class_name}: {e}"))?;
@@ -1898,12 +2018,37 @@ pub fn generate(
             continue;
         }
         let mut deps = Vec::new();
-        for dep in android_enum_dependencies(&graph, element)? {
+        for dep in android_named_dependencies(&graph, element)? {
             let dep_jni = android_named_path(&graph, &dep, options, &rules)?.jni_name;
             deps.push(format!("{dep_jni}__Conversion.h"));
         }
         deps.sort();
         deps.dedup();
+        if kind == "LimeStruct" {
+            let mut includes = vec![include(cpp_header)];
+            includes.extend(deps.iter().map(|s| include(s.clone())));
+            let mut data = json!({"struct":element,"includes":includes,"internalNamespace":options.cpp_internal_namespace,"platformName":"kotlin"});
+            let contents = renderer
+                .render("jni/StructConversionHeader", data.clone())
+                .map_err(|e| format!("struct header {jni_name}: {e}"))?;
+            push(
+                &mut files,
+                format!("android-kotlin/jni/{conversion}.h"),
+                SourceSet::MAIN,
+                contents,
+            );
+            data["includes"] = json!([include(format!("{conversion}.h"))]);
+            let contents = renderer
+                .render("jni/StructConversionImplementation", data)
+                .map_err(|e| format!("struct implementation {jni_name}: {e}"))?;
+            push(
+                &mut files,
+                format!("android-kotlin/jni/{conversion}.cpp"),
+                SourceSet::MAIN,
+                contents,
+            );
+            continue;
+        }
         let mut data = json!({"container":element,"internalNamespace":options.cpp_internal_namespace,"platformName":"kotlin"});
         let contents = renderer
             .render("jni/Header", data.clone())
@@ -1981,6 +2126,68 @@ mod tests {
                 .collect::<Result<_, _>>()?,
         };
         validate(&model, options)
+    }
+
+    #[test]
+    fn structs_accept_supported_fields_and_class_api_uses() {
+        let types = r#"package sample.geo
+            typealias Count = UInt
+            enum Zone { first, second = 3 }
+            @Kotlin("Location") struct Coords {
+                x_value: Double
+                y: Double
+                is_valid: Boolean
+                name: String
+                image: Blob?
+                tag: Int
+                num: Count
+                current: Zone?
+            }
+            struct Optional { x: Int?
+ y: Zone? }
+        "#;
+        let usage = r#"package app.service
+            import sample.geo.Coords
+            class Mapper {
+                static fun adapt(input: Coords): Coords
+                static fun adapt(count: Int): Coords?
+                static property last: Coords?
+            }
+        "#;
+        check_sources(&[types, usage], &Options::default()).unwrap();
+    }
+
+    #[test]
+    fn structs_reject_unsupported_fields_shapes_and_collisions() {
+        for source in [
+            "struct Empty {}",
+            "struct S { x: Int = 1 }",
+            "struct S { x: Int? = null }",
+            "struct S { x: Int\nstatic fun f() }",
+            "struct S { x: Int\nconstructor() }",
+            "struct S { x: Void }",
+            "struct S { x: Int\nx: Int }",
+            "struct S { x_value: Int\nxValue: Int }",
+            "struct S { @Kotlin(\"same\") a: Int\n@Kotlin(\"same\") b: Int }",
+            "struct S { @Kotlin(\"S\") s: Int }",
+            "struct A { x: Int }\nstruct B { a: A }",
+            "struct S { x: Int }\nclass C { static fun f(v: S)\nstatic fun f(v: S?) }",
+            "class JvmField {}\nstruct S { x: Int }",
+            "class ByteArray {}\nstruct S { b: Blob }",
+        ] {
+            assert!(check(source).is_err(), "accepted {source}");
+        }
+    }
+
+    #[test]
+    fn struct_constructor_jvm_slot_limit_counts_wide_and_nullable_types() {
+        let fields = |count: usize, ty: &str| -> String {
+            (0..count).map(|i| format!("f{i}: {ty}\n")).collect()
+        };
+        check(&format!("struct S {{ {} }}", fields(127, "Double"))).unwrap();
+        assert!(check(&format!("struct S {{ {} }}", fields(128, "Double"))).is_err());
+        check(&format!("struct S {{ {} }}", fields(254, "Double?"))).unwrap();
+        check(&format!("struct S {{ {} }}", fields(255, "Double?"))).unwrap();
     }
 
     #[test]

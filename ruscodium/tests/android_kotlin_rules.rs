@@ -661,6 +661,104 @@ fn named_overloads_expand_nullable_aliases_and_reference_enum_conversions() {
 }
 
 #[test]
+fn struct_fields_and_static_signatures_use_the_same_resolved_types() {
+    let sources = [
+        "package sample.ty_pes\ntypealias RowId = UInt\n@Kotlin(\"Importance\") enum Priority { normal, urgent }",
+        r#"package sample.records
+        import sample.ty_pes.RowId
+        import sample.ty_pes.Priority
+        // One record.
+        @Kotlin("Line") struct Row {
+            id: RowId
+            // Display text.
+            @Kotlin("title") label: String?
+            priority: Priority
+            thumbnail: Blob?
+        }"#,
+        r#"package sample.api
+        import sample.records.Row
+        class Table {
+            static fun load(input: Row): Row
+            static fun load(index: Int): Row?
+            static property last: Row?
+        }"#,
+    ];
+    // Load the consumer first to exercise order-independent resolution.
+    let m = Model {
+        schema_version: 1,
+        files: sources
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, source)| parse(&format!("{i}.lime"), source, false).unwrap())
+            .collect(),
+    };
+    let files = generate(
+        &m,
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let find = |suffix: &str| {
+        &files
+            .iter()
+            .find(|f| f.path.ends_with(suffix))
+            .unwrap_or_else(|| panic!("missing {suffix}"))
+            .contents
+    };
+    let line = find("sample/records/Line.kt");
+    assert!(line.contains("import com.example.sample.types.Importance"));
+    assert!(!line.contains("RowId"));
+    assert!(line.contains("Display text."));
+    assert!(line.contains("@JvmField var title: String?"));
+    assert!(line.contains("constructor(id: Long, priority: Importance)"));
+    assert!(line.contains("this.title = null"));
+    assert!(line.contains("this.thumbnail = null"));
+    let table = find("sample/api/Table.kt");
+    assert!(table.contains("import com.example.sample.records.Line"));
+    assert!(table.contains("fun getLast() : Line?"));
+    assert!(table.contains("fun setLast(value: Line?)"));
+    let jni = find("com_example_sample_api_Table.cpp");
+    assert!(jni.contains("Table_load__Lcom_example_sample_records_Line_2"));
+    assert!(jni.contains("com_example_sample_records_Line__Conversion.h"));
+    let header = find("com_example_sample_records_Line__Conversion.h");
+    assert!(header.contains("sample/records/Row.h"));
+    assert!(header.contains("com_example_sample_types_Importance__Conversion.h"));
+    let conversion = find("com_example_sample_records_Line__Conversion.cpp");
+    assert!(conversion.contains("Lcom/example/sample/types/Importance;"));
+    assert!(conversion.contains(r#""title", _ninput.label"#));
+    assert!(conversion.contains("::optional<::sample::records::Row>"));
+    assert!(!files
+        .iter()
+        .any(|f| f.path.ends_with("com_example_sample_records_Line.cpp")));
+}
+
+#[test]
+fn implicit_struct_constructors_preserve_field_order_and_null_defaults() {
+    let files = generate(
+        &model("struct Point { y: Double\nx: Double }\nstruct Maybe { s: String?\nn: UInt? }"),
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let kotlin = |file: &str| {
+        &files
+            .iter()
+            .find(|f| f.path.ends_with(file))
+            .unwrap()
+            .contents
+    };
+    let point = kotlin("Point.kt");
+    assert!(point.contains("constructor(y: Double, x: Double)"));
+    assert_eq!(point.matches("constructor(").count(), 1);
+    let maybe = kotlin("Maybe.kt");
+    assert!(maybe.contains("constructor()"));
+    assert_eq!(maybe.matches("constructor(").count(), 1);
+    assert!(maybe.contains("this.s = null"));
+    assert!(maybe.contains("this.n = null"));
+}
+
+#[test]
 fn static_properties_render_all_supported_value_types() {
     let types = [
         ("Byte", "Byte", "jbyte"),

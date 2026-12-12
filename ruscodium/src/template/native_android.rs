@@ -269,7 +269,7 @@ impl Resolver {
             | "LimeAmbiguousTypeRef"
             | "LimePositionalTypeRef" => {
                 let typ = expanded_type(g, v)?;
-                if class(g, &typ)? == "LimeEnumeration" {
+                if matches!(class(g, &typ)?, "LimeEnumeration" | "LimeStruct") {
                     Ok(format!("L{};", self.jvm_type_name(g, &typ)?))
                 } else {
                     let id = get(g, &typ, "typeId")?;
@@ -285,6 +285,7 @@ impl Resolver {
                     .into())
                 }
             }
+            "LimeEnumeration" | "LimeStruct" => Ok(format!("L{};", self.jvm_type_name(g, v)?)),
             "LimeBasicType" => {
                 let id = get(g, v, "typeId")?;
                 Ok(basic_descriptor(
@@ -366,7 +367,7 @@ impl Resolver {
                     .as_bool()
                     .ok_or("invalid nullability")?;
                 if matches!(self.target, Target::Jni) {
-                    if class(g, &typ)? == "LimeEnumeration" {
+                    if matches!(class(g, &typ)?, "LimeEnumeration" | "LimeStruct") {
                         Ok("jobject".into())
                     } else {
                         let id = get(g, &typ, "typeId")?;
@@ -394,7 +395,7 @@ impl Resolver {
                     .ok_or("invalid type id")?;
                 Ok(self.basic(id)?.to_owned())
             }
-            "LimeClass" | "LimeEnumeration" | "LimeTypeAlias" => {
+            "LimeClass" | "LimeStruct" | "LimeEnumeration" | "LimeTypeAlias" => {
                 if matches!(self.target, Target::Kotlin) {
                     effective_class_name(g, v, &self.name_rules)
                 } else {
@@ -429,6 +430,12 @@ impl Resolver {
                     }
                 }
             }
+            "LimeField" => match explicit_name(g, v)? {
+                Some(n) => Ok(n),
+                None => {
+                    native_cpp::cpp_rule_name(&self.name_rules, "field", &source_name(g, v)?, false)
+                }
+            },
             "LimeParameter" => match explicit_name(g, v)? {
                 Some(n) => Ok(n),
                 None => native_cpp::cpp_rule_name(
@@ -453,6 +460,7 @@ impl Resolver {
                     false,
                 ),
             },
+            "LimeValue$Null" => Ok("null".into()),
             "LimeValue$Special" => {
                 let typ = get(g, &get(g, v, "typeRef")?, "type")?;
                 let id = get(g, &typ, "typeId")?;
@@ -534,7 +542,12 @@ impl Resolver {
     }
     pub(crate) fn predicate(&self, g: &Graph, name: &str, v: &Value) -> Result<bool, String> {
         match name {
-            "shouldRetain" | "needsDisposer" | "needsCompanionObject" => Ok(true),
+            "shouldRetain" | "needsDisposer" => Ok(true),
+            "needsCompanionObject" => Ok(class(g, v)? != "LimeStruct"),
+            "needsAllFieldsConstructor" => Ok(get(g, v, "initializedFields")?
+                .as_array()
+                .ok_or("invalid initialized fields")?
+                .is_empty()),
             "isJniPrimitive" => {
                 if !matches!(
                     class(g, v)?,
@@ -580,7 +593,14 @@ impl Resolver {
                 .is_empty()),
             "isOverloaded" => self.is_overloaded(g, v),
             "hasAnyComment" => self.has_comment(g, v),
-            "isInternal"
+            "hidesFreeArgsConstructor"
+            | "hidesAllArgsConstructor"
+            | "hasImmutableFields"
+            | "hasExternalGetterName"
+            | "hasExternalSetterName"
+            | "hasCppGetter"
+            | "hasCppSetter"
+            | "isInternal"
             | "needsOrdinalConversion"
             | "hasFactoryOnlyCompanion"
             | "isExceptionSameForCtorAndHookFun"
@@ -597,6 +617,8 @@ impl Resolver {
         if !matches!(
             kind,
             "LimeClass"
+                | "LimeStruct"
+                | "LimeField"
                 | "LimeFunction"
                 | "LimeConstant"
                 | "LimeEnumeration"
@@ -632,6 +654,14 @@ impl Resolver {
             "shouldRetain"
             | "needsDisposer"
             | "needsCompanionObject"
+            | "needsAllFieldsConstructor"
+            | "hidesFreeArgsConstructor"
+            | "hidesAllArgsConstructor"
+            | "hasImmutableFields"
+            | "hasExternalGetterName"
+            | "hasExternalSetterName"
+            | "hasCppGetter"
+            | "hasCppSetter"
             | "isJniPrimitive"
             | "hasStaticFunctions"
             | "hasAnyComment"
