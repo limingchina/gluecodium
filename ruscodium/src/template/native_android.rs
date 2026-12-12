@@ -178,6 +178,20 @@ fn reference_descriptor(g: &Graph, v: &Value) -> Result<(&'static str, bool), St
     )?;
     Ok((desc, nullable))
 }
+fn expanded_type(g: &Graph, reference: &Value) -> Result<Value, String> {
+    let mut typ = get(g, reference, "type")?;
+    if class(g, &typ)? == "LimeTypeAlias" {
+        typ = get(g, &get(g, &typ, "typeRef")?, "type")?;
+    }
+    Ok(typ)
+}
+fn boolean_type(g: &Graph, reference: &Value) -> Result<bool, String> {
+    let typ = expanded_type(g, reference)?;
+    if class(g, &typ)? != "LimeBasicType" {
+        return Ok(false);
+    }
+    Ok(get(g, &typ, "typeId")?.get("name").and_then(Value::as_str) == Some("BOOLEAN"))
+}
 impl Resolver {
     pub(crate) fn new(
         g: &Graph,
@@ -238,9 +252,7 @@ impl Resolver {
                 return Ok(name);
             }
         }
-        let typ = get(g, &get(g, v, "typeRef")?, "type")?;
-        let id = get(g, &typ, "typeId")?;
-        let boolean = id.get("name").and_then(Value::as_str) == Some("BOOLEAN");
+        let boolean = boolean_type(g, &get(g, v, "typeRef")?)?;
         native_cpp::cpp_rule_name(
             &self.name_rules,
             mode,
@@ -251,7 +263,28 @@ impl Resolver {
     fn signature(&self, g: &Graph, v: &Value) -> Result<String, String> {
         match class(g, v)? {
             "LimeReturnType" => self.signature(g, &get(g, v, "typeRef")?),
-            "LimeBasicTypeRef" => Ok(reference_descriptor(g, v)?.0.into()),
+            "LimeBasicTypeRef"
+            | "LimeLazyTypeRef"
+            | "LimeDirectTypeRef"
+            | "LimeAmbiguousTypeRef"
+            | "LimePositionalTypeRef" => {
+                let typ = expanded_type(g, v)?;
+                if class(g, &typ)? == "LimeEnumeration" {
+                    Ok(format!("L{};", self.jvm_type_name(g, &typ)?))
+                } else {
+                    let id = get(g, &typ, "typeId")?;
+                    let nullable = get(g, v, "isNullable")?
+                        .as_bool()
+                        .ok_or("invalid nullability")?;
+                    Ok(descriptor(
+                        id.get("name")
+                            .and_then(Value::as_str)
+                            .ok_or("invalid type id")?,
+                        nullable,
+                    )?
+                    .into())
+                }
+            }
             "LimeBasicType" => {
                 let id = get(g, v, "typeId")?;
                 Ok(basic_descriptor(
@@ -275,6 +308,20 @@ impl Resolver {
             .and_then(Value::as_str)
             .ok_or("invalid function reference")?;
         Ok(self.overloaded.contains(id))
+    }
+    fn jvm_type_name(&self, g: &Graph, v: &Value) -> Result<String, String> {
+        let path = get(g, v, "path")?;
+        let head = get(g, &path, "head")?;
+        let mut components = self.base_package.clone();
+        components.extend(
+            head.as_array()
+                .ok_or("invalid type package")?
+                .iter()
+                .map(|v| v.as_str().unwrap_or("").to_owned()),
+        );
+        components = components.into_iter().map(|v| v.replace('_', "")).collect();
+        components.push(effective_class_name(g, v, &self.name_rules)?);
+        Ok(components.join("/"))
     }
     fn basic(&self, id: &str) -> Result<&'static str, String> {
         let (k, j) = basic_type_names(basic_descriptor(id)?);
@@ -313,7 +360,32 @@ impl Resolver {
             "LimeDirectTypeRef"
             | "LimeLazyTypeRef"
             | "LimeAmbiguousTypeRef"
-            | "LimePositionalTypeRef" => self.default_name(g, &get(g, v, "type")?),
+            | "LimePositionalTypeRef" => {
+                let typ = expanded_type(g, v)?;
+                let nullable = get(g, v, "isNullable")?
+                    .as_bool()
+                    .ok_or("invalid nullability")?;
+                if matches!(self.target, Target::Jni) {
+                    if class(g, &typ)? == "LimeEnumeration" {
+                        Ok("jobject".into())
+                    } else {
+                        let id = get(g, &typ, "typeId")?;
+                        Ok(jni_type(descriptor(
+                            id.get("name")
+                                .and_then(Value::as_str)
+                                .ok_or("invalid type id")?,
+                            nullable,
+                        )?)
+                        .into())
+                    }
+                } else {
+                    Ok(format!(
+                        "{}{}",
+                        self.default_name(g, &typ)?,
+                        if nullable { "?" } else { "" }
+                    ))
+                }
+            }
             "LimeBasicType" => {
                 let id = get(g, v, "typeId")?;
                 let id = id
@@ -322,24 +394,22 @@ impl Resolver {
                     .ok_or("invalid type id")?;
                 Ok(self.basic(id)?.to_owned())
             }
-            "LimeClass" => {
-                let n = effective_class_name(g, v, &self.name_rules)?;
+            "LimeClass" | "LimeEnumeration" | "LimeTypeAlias" => {
                 if matches!(self.target, Target::Kotlin) {
-                    return Ok(n);
+                    effective_class_name(g, v, &self.name_rules)
+                } else {
+                    self.jvm_type_name(g, v)
                 }
-                let path = get(g, v, "path")?;
-                let head = get(g, &path, "head")?;
-                let mut components = self.base_package.clone();
-                components.extend(
-                    head.as_array()
-                        .ok_or("invalid class package")?
-                        .iter()
-                        .map(|v| v.as_str().unwrap_or("").to_owned()),
-                );
-                components = components.into_iter().map(|v| v.replace('_', "")).collect();
-                components.push(n);
-                Ok(components.join("/"))
             }
+            "LimeEnumerator" => match explicit_name(g, v)? {
+                Some(n) => Ok(n),
+                None => native_cpp::cpp_rule_name(
+                    &self.name_rules,
+                    "enumerator",
+                    &source_name(g, v)?,
+                    false,
+                ),
+            },
             "LimeFunction" => {
                 if let Some(n) = v
                     .get("$ref")
@@ -368,16 +438,12 @@ impl Resolver {
                     false,
                 ),
             },
-            "LimeProperty" => {
-                let typ = get(g, &get(g, v, "typeRef")?, "type")?;
-                let id = get(g, &typ, "typeId")?;
-                native_cpp::cpp_rule_name(
-                    &self.name_rules,
-                    "property",
-                    &source_name(g, v)?,
-                    id.get("name").and_then(Value::as_str) == Some("BOOLEAN"),
-                )
-            }
+            "LimeProperty" => native_cpp::cpp_rule_name(
+                &self.name_rules,
+                "property",
+                &source_name(g, v)?,
+                boolean_type(g, &get(g, v, "typeRef")?)?,
+            ),
             "LimeConstant" => match explicit_name(g, v)? {
                 Some(n) => Ok(n),
                 None => native_cpp::cpp_rule_name(
@@ -454,7 +520,7 @@ impl Resolver {
                 result
             }));
         }
-        if mode != "name" {
+        if mode != "name" && mode != "ref" {
             return Err(format!("unsupported Android/Kotlin name mode {mode}"));
         }
         match selector {
@@ -470,12 +536,21 @@ impl Resolver {
         match name {
             "shouldRetain" | "needsDisposer" | "needsCompanionObject" => Ok(true),
             "isJniPrimitive" => {
-                if class(g, v)? != "LimeBasicTypeRef"
-                    || get(g, v, "isNullable")?.as_bool() != Some(false)
+                if !matches!(
+                    class(g, v)?,
+                    "LimeBasicTypeRef"
+                        | "LimeLazyTypeRef"
+                        | "LimeDirectTypeRef"
+                        | "LimeAmbiguousTypeRef"
+                        | "LimePositionalTypeRef"
+                ) || get(g, v, "isNullable")?.as_bool() != Some(false)
                 {
                     return Ok(false);
                 }
-                let typ = get(g, v, "type")?;
+                let typ = expanded_type(g, v)?;
+                if class(g, &typ)? != "LimeBasicType" {
+                    return Ok(false);
+                }
                 let id = get(g, &typ, "typeId")?;
                 Ok(matches!(
                     id.get("name").and_then(Value::as_str),
@@ -506,6 +581,7 @@ impl Resolver {
             "isOverloaded" => self.is_overloaded(g, v),
             "hasAnyComment" => self.has_comment(g, v),
             "isInternal"
+            | "needsOrdinalConversion"
             | "hasFactoryOnlyCompanion"
             | "isExceptionSameForCtorAndHookFun"
             | "returnsOpaqueHandle"
@@ -518,7 +594,15 @@ impl Resolver {
     }
     fn has_comment(&self, g: &Graph, v: &Value) -> Result<bool, String> {
         let kind = class(g, v)?;
-        if !matches!(kind, "LimeClass" | "LimeFunction" | "LimeConstant") {
+        if !matches!(
+            kind,
+            "LimeClass"
+                | "LimeFunction"
+                | "LimeConstant"
+                | "LimeEnumeration"
+                | "LimeEnumerator"
+                | "LimeTypeAlias"
+        ) {
             return Ok(false);
         }
         let nonempty = |comment: &Value| -> Result<bool, String> {
@@ -552,6 +636,7 @@ impl Resolver {
             | "hasStaticFunctions"
             | "hasAnyComment"
             | "isInternal"
+            | "needsOrdinalConversion"
             | "hasFactoryOnlyCompanion"
             | "hasStaticProperties"
             | "isExceptionSameForCtorAndHookFun"

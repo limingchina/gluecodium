@@ -322,6 +322,146 @@ fn validate_type(t: &TypeRef, position: TypePosition) -> Result<(), String> {
     }
     Ok(())
 }
+// Named references must resolve to admitted top-level declarations. Alias
+// targets are checked separately and are never nullable or another alias.
+struct NamedType<'a> {
+    decl: &'a Decl,
+    kotlin_package: String,
+    kotlin_name: String,
+}
+
+type NamedTypes<'a> = BTreeMap<String, NamedType<'a>>;
+
+fn effective_type<'a>(
+    t: &'a TypeRef,
+    position: TypePosition,
+    named: &'a NamedTypes<'a>,
+) -> Result<&'a TypeRef, String> {
+    if t.builtin {
+        validate_type(t, position)?;
+        return Ok(t);
+    }
+    if !t.args.is_empty()
+        || !t.annotations.is_empty()
+        || !t.docs.is_empty()
+        || position == TypePosition::Constant
+    {
+        return Err(format!("unsupported Android/Kotlin type {}", t.name));
+    }
+    let n = t
+        .resolved
+        .as_ref()
+        .and_then(|r| named.get(r))
+        .ok_or_else(|| format!("unsupported Android/Kotlin type {}", t.name))?;
+    match n.decl.kind.as_str() {
+        "typealias" => {
+            let target = n.decl.ty.as_ref().ok_or("missing alias type")?;
+            validate_type(target, position)?;
+            Ok(target)
+        }
+        "enum" => Ok(t),
+        _ => Err(format!("unsupported Android/Kotlin type {}", t.name)),
+    }
+}
+
+fn type_descriptor(
+    t: &TypeRef,
+    effective: &TypeRef,
+    named: &NamedTypes<'_>,
+) -> Result<String, String> {
+    if effective.builtin {
+        return Ok(
+            crate::template::native_android::lime_descriptor(&effective.name, t.nullable)?
+                .to_owned(),
+        );
+    }
+    let n = named
+        .get(t.resolved.as_ref().ok_or("unresolved enumeration")?)
+        .ok_or("unknown enumeration")?;
+    Ok(format!(
+        "L{}/{};",
+        n.kotlin_package.replace('.', "/"),
+        n.kotlin_name
+    ))
+}
+
+fn validate_enum(
+    d: &Decl,
+    rules: &BTreeMap<String, String>,
+    enum_name: &str,
+    cpp_name: &str,
+) -> Result<(), String> {
+    if !d.modifiers.is_empty()
+        || !d.parents.is_empty()
+        || d.ty.is_some()
+        || !d.params.is_empty()
+        || d.throws.is_some()
+        || d.children.is_empty()
+    {
+        return Err("unsupported enumeration".into());
+    }
+    let mut kotlin_names = BTreeSet::new();
+    let mut cpp_names = BTreeSet::new();
+    let mut values = BTreeSet::new();
+    let mut previous: Option<i32> = None;
+    for entry in &d.children {
+        if entry.kind != "enumerator"
+            || entry.descriptor.is_some()
+            || !entry.modifiers.is_empty()
+            || entry.ty.is_some()
+            || !entry.parents.is_empty()
+            || !entry.params.is_empty()
+            || !entry.children.is_empty()
+            || entry.throws.is_some()
+            || !entry.throws_docs.is_empty()
+        {
+            return Err("unsupported enumerator".into());
+        }
+        documentation(entry, DocumentationKind::Plain)?;
+        let kotlin = match kotlin_override(entry)? {
+            Some(n) => n,
+            None => kotlin_name(rules, "enumerator", &entry.name, false)?,
+        };
+        let cpp = constant_name(&entry.name)?;
+        if kotlin == enum_name
+            || [
+                "value", "values", "valueOf", "entries", "name", "ordinal", "JvmField",
+            ]
+            .contains(&kotlin.as_str())
+            || !kotlin_names.insert(kotlin.clone())
+            || cpp == cpp_name
+            || !cpp_names.insert(cpp)
+        {
+            return Err(format!("colliding enumerator: {kotlin}"));
+        }
+        let value = match (&entry.value, &entry.literal) {
+            (None, None) => match previous {
+                Some(n) => n.checked_add(1).ok_or("enumerator value overflow")?,
+                None => 0,
+            },
+            (Some(_), Some(l))
+                if l.kind == "number" && l.children.is_empty() && l.name.is_none() =>
+            {
+                let raw: String = l.raw.chars().filter(|c| !c.is_whitespace()).collect();
+                if raw.contains('_')
+                    || raw.trim_start_matches(['+', '-']).len() > 1
+                        && raw.trim_start_matches(['+', '-']).starts_with('0')
+                {
+                    return Err("unsupported enumerator value spelling".into());
+                }
+                raw.parse::<i32>()
+                    .map_err(|_| "invalid or out of range enumerator value")?
+            }
+            _ => return Err("unsupported enumerator value".into()),
+        };
+        if !values.insert(value) {
+            return Err("duplicate enumerator value".into());
+        }
+        previous = Some(value);
+    }
+    Ok(())
+}
+
 fn safe_jni_parameter(name: &str) -> bool {
     crate::cpp_generation::cpp_identifier(name)
         && !jni_parameter_macros::contains(name)
@@ -755,6 +895,19 @@ fn documentation(
     Ok(parsed)
 }
 pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
+    for file in &model.files {
+        if file.contains_unsafe_quoted_identifiers {
+            return Err(format!(
+                "{}: Android/Kotlin: unsupported quoted identifier",
+                file.path
+            ));
+        }
+    }
+    // load() returns a parsed model; resolve a private copy just as the C++
+    // adapter does, leaving the caller's graph untouched.
+    let mut resolved = model.clone();
+    crate::resolve_cpp(&mut resolved)?;
+    let model = &resolved;
     if options.schema != "gluecodium.android-kotlin.options" || options.version != 1 {
         return Err("unsupported Android/Kotlin options schema or version".into());
     }
@@ -800,6 +953,30 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
     let duration_package = format!("{runtime_package}.time");
     let mut package_paths = BTreeSet::new();
     insert_package_paths(&mut package_paths, &duration_package);
+    let mut named = NamedTypes::new();
+    for file in &model.files {
+        let kotlin_package = format!("{base_package}.{}", file.package.replace('_', ""));
+        for decl in &file.declarations {
+            let kotlin_name = match kotlin_override(decl)? {
+                Some(n) => n,
+                None => kotlin_name(&rules, "type", &decl.name, false)?,
+            };
+            let key = format!("{}.{}", file.package, decl.name);
+            if named
+                .insert(
+                    key,
+                    NamedType {
+                        decl,
+                        kotlin_package: kotlin_package.clone(),
+                        kotlin_name,
+                    },
+                )
+                .is_some()
+            {
+                return Err("duplicate top-level declaration".into());
+            }
+        }
+    }
     let mut constant_packages = BTreeSet::new();
     let mut blob_packages = BTreeSet::new();
     for file in model
@@ -812,24 +989,41 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
         if file
             .declarations
             .iter()
-            .any(|d| d.children.iter().any(|c| c.kind == "const"))
+            .any(|d| d.kind == "enum" || d.children.iter().any(|c| c.kind == "const"))
         {
             constant_packages.insert(package);
         }
         if file.declarations.iter().any(|class| {
-            class.children.iter().any(|member| {
-                (member.kind == "fun" || member.kind == "property")
-                    && (member
-                        .ty
-                        .as_ref()
-                        .is_some_and(|t| t.builtin && t.name == "Blob")
-                        || member
-                            .params
-                            .iter()
-                            .any(|p| p.ty.as_ref().is_some_and(|t| t.builtin && t.name == "Blob")))
-            })
+            (class.kind == "typealias"
+                && class
+                    .ty
+                    .as_ref()
+                    .is_some_and(|t| t.builtin && t.name == "Blob"))
+                || class.children.iter().any(|member| {
+                    (member.kind == "fun" || member.kind == "property")
+                        && (member.ty.as_ref().is_some_and(|t| {
+                            effective_type(t, TypePosition::Property, &named).is_ok_and(
+                                |effective| effective.builtin && effective.name == "Blob",
+                            )
+                        }) || member.params.iter().any(|p| {
+                            p.ty.as_ref().is_some_and(|t| {
+                                effective_type(t, TypePosition::Property, &named).is_ok_and(
+                                    |effective| effective.builtin && effective.name == "Blob",
+                                )
+                            })
+                        }))
+                })
         }) {
             blob_packages.insert(format!("{base_package}.{}", file.package.replace('_', "")));
+        }
+    }
+    // The templates attach @file:JvmName using the source type name. Reserve
+    // those facade names alongside emitted types and package paths.
+    let mut facades = BTreeSet::new();
+    for n in named.values() {
+        let facade = format!("{}.{}Extensions", n.kotlin_package, n.decl.name);
+        if !facades.insert(facade.clone()) || package_paths.contains(&facade) {
+            return Err(format!("Kotlin file facade name collision: {facade}"));
         }
     }
     let mut classes = BTreeSet::new();
@@ -837,12 +1031,6 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
     for file in &model.files {
         if file.auxiliary {
             return Err("unsupported auxiliary input".into());
-        }
-        if file.contains_unsafe_quoted_identifiers {
-            return Err(format!(
-                "{}: Android/Kotlin: unsupported quoted identifier",
-                file.path
-            ));
         }
         for component in file.package.split('.') {
             if !identifier(component)
@@ -860,9 +1048,11 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
             let mut check = || -> Result<(), String> {
                 let explicit_class_name = plain(class, true)?;
                 documentation(class, DocumentationKind::Plain)?;
-                if class.kind != "class" || !class.modifiers.is_empty() || !class.parents.is_empty()
+                if !matches!(class.kind.as_str(), "class" | "enum" | "typealias")
+                    || !class.modifiers.is_empty()
+                    || !class.parents.is_empty()
                 {
-                    return Err("only final top-level classes are supported".into());
+                    return Err("expected a top-level final class, enum or type alias".into());
                 }
                 let cpp_class_name = name(&class.name, true)?;
                 if !crate::cpp_generation::cpp_identifier(&cpp_class_name) {
@@ -902,6 +1092,9 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                     return Err("class name ByteArray shadows the Kotlin Blob type".into());
                 }
                 let class_path = format!("{api_package}.{class_name}");
+                if facades.contains(&class_path) {
+                    return Err(format!("Kotlin file facade name collision: {class_path}"));
+                }
                 if package_paths.contains(&class_path) {
                     return Err(format!("Kotlin class conflicts with package: {class_path}"));
                 }
@@ -939,6 +1132,67 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                 {
                     return Err("JNI output name collision".into());
                 }
+                if class.kind == "typealias" {
+                    if !class.params.is_empty()
+                        || !class.children.is_empty()
+                        || class.throws.is_some()
+                    {
+                        return Err("unsupported type alias".into());
+                    }
+                    let target = class.ty.as_ref().ok_or("missing alias target")?;
+                    if !target.builtin || target.nullable || target.name == "Void" {
+                        return Err("alias target must be a non-null supported builtin".into());
+                    }
+                    validate_type(target, TypePosition::Property)?;
+                    return Ok(());
+                }
+                if class.kind == "enum" {
+                    if class_name == "Companion" {
+                        return Err("reserved Kotlin enum name Companion".into());
+                    }
+                    validate_enum(class, &rules, &class_name, &cpp_class_name)?;
+                    return Ok(());
+                }
+                // An imported declaration can shadow an implicit Kotlin type or
+                // annotation in this particular generated class file.
+                let mut referenced_types = BTreeMap::new();
+                let mut uses_blob = false;
+                for member in &class.children {
+                    for t in member
+                        .ty
+                        .iter()
+                        .chain(member.params.iter().filter_map(|p| p.ty.as_ref()))
+                    {
+                        if let Some(n) = t
+                            .resolved
+                            .as_ref()
+                            .and_then(|r| named.get(r))
+                            .filter(|n| n.decl.kind == "enum")
+                        {
+                            let identity = t.resolved.as_ref().ok_or("unresolved type")?;
+                            if n.kotlin_name == class_name
+                                || referenced_types
+                                    .insert(n.kotlin_name.as_str(), identity)
+                                    .is_some_and(|previous| previous != identity)
+                            {
+                                return Err(format!(
+                                    "colliding referenced type name: {}",
+                                    n.kotlin_name
+                                ));
+                            }
+                        }
+                        uses_blob |= effective_type(t, TypePosition::Property, &named)
+                            .is_ok_and(|effective| effective.builtin && effective.name == "Blob");
+                    }
+                }
+                if uses_blob && referenced_types.contains_key("ByteArray") {
+                    return Err("referenced type ByteArray shadows the Kotlin Blob type".into());
+                }
+                if class.children.iter().any(|d| d.kind == "const")
+                    && referenced_types.contains_key("JvmField")
+                {
+                    return Err("referenced type JvmField shadows the Kotlin annotation".into());
+                }
                 let mut methods = BTreeSet::new();
                 let mut cpp_methods = BTreeSet::new();
                 let mut accessor_names = BTreeSet::new();
@@ -955,7 +1209,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             return Err("only static properties are supported".into());
                         }
                         let t = member.ty.as_ref().ok_or("missing property type")?;
-                        validate_type(t, TypePosition::Property)?;
+                        effective_type(t, TypePosition::Property, &named)?;
                         if !identifier(&member.name) {
                             return Err("unsupported property name".into());
                         }
@@ -1011,7 +1265,10 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                                 continue;
                             }
                             let mode = if setter { "setter" } else { "getter" };
-                            let boolean_getter = t.name == "Boolean" && !setter;
+                            let boolean_getter = effective_type(t, TypePosition::Property, &named)?
+                                .name
+                                == "Boolean"
+                                && !setter;
                             let explicit_name = member
                                 .children
                                 .iter()
@@ -1145,7 +1402,7 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                         ));
                     }
                     if let Some(t) = &method.ty {
-                        validate_type(t, TypePosition::MethodReturn)?;
+                        effective_type(t, TypePosition::MethodReturn, &named)?;
                     }
                     let mut params = BTreeSet::new();
                     let mut cpp_params = BTreeSet::new();
@@ -1159,12 +1416,14 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                             None => kotlin_name(&rules, "parameter", &param.name, false)?,
                         };
                         let param_type = param.ty.as_ref().ok_or("missing parameter type")?;
-                        validate_type(param_type, TypePosition::MethodParameter)?;
-                        let descriptor = crate::template::native_android::lime_descriptor(
-                            &param_type.name,
-                            param_type.nullable,
-                        )?;
-                        let jni_type = crate::template::native_android::jni_type(descriptor);
+                        let effective =
+                            effective_type(param_type, TypePosition::MethodParameter, &named)?;
+                        let descriptor = type_descriptor(param_type, effective, &named)?;
+                        let jni_type = if effective.builtin {
+                            crate::template::native_android::jni_type(&descriptor)
+                        } else {
+                            "jobject"
+                        };
                         // The JNI template prefixes every parameter name with `j`.
                         if jni_type
                             .strip_prefix('j')
@@ -1192,8 +1451,15 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
                                 "reserved or colliding C++ parameter name: {cpp_param}"
                             ));
                         }
-                        signature.push_str(descriptor);
-                        cpp_signature.push((param_type.name.clone(), param_type.nullable));
+                        signature.push_str(&descriptor);
+                        cpp_signature.push((
+                            if effective.builtin {
+                                effective.name.clone()
+                            } else {
+                                param_type.resolved.clone().unwrap_or_default()
+                            },
+                            param_type.nullable,
+                        ));
                     }
                     if params.iter().any(|p| params.contains(&format!("j{p}"))) {
                         return Err("JNI parameter and local name collision".into());
@@ -1225,6 +1491,103 @@ pub fn validate(model: &Model, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+// Collect named enumeration dependencies through the public members of a class.
+fn android_enum_dependencies(
+    graph: &crate::template::Graph,
+    element: &serde_json::Value,
+) -> Result<Vec<serde_json::Value>, String> {
+    use serde_json::Value;
+    let get = |v: &Value, key: &str| {
+        graph
+            .property(v, key)?
+            .ok_or_else(|| format!("missing {key}"))
+    };
+    let mut refs = Vec::new();
+    for function in get(element, "functions")?
+        .as_array()
+        .ok_or("invalid functions")?
+    {
+        refs.push(get(&get(function, "returnType")?, "typeRef")?);
+        for param in get(function, "parameters")?
+            .as_array()
+            .ok_or("invalid parameters")?
+        {
+            refs.push(get(param, "typeRef")?);
+        }
+    }
+    for prop in get(element, "properties")?
+        .as_array()
+        .ok_or("invalid properties")?
+    {
+        refs.push(get(prop, "typeRef")?);
+    }
+    let mut result = BTreeMap::new();
+    for reference in refs {
+        let typ = get(&reference, "type")?;
+        let id = typ
+            .get("$ref")
+            .and_then(Value::as_str)
+            .ok_or("invalid target")?;
+        if graph
+            .nodes
+            .get(id)
+            .ok_or("missing target")?
+            .class
+            .ends_with(".LimeEnumeration")
+        {
+            result.insert(id.to_owned(), typ);
+        }
+    }
+    Ok(result.into_values().collect())
+}
+struct AndroidNamedPath {
+    raw_name: String,
+    package: Vec<String>,
+    jni_name: String,
+    cpp_header: String,
+}
+fn android_named_path(
+    graph: &crate::template::Graph,
+    element: &serde_json::Value,
+    options: &Options,
+    rules: &BTreeMap<String, String>,
+) -> Result<AndroidNamedPath, String> {
+    use serde_json::Value;
+    let path = graph
+        .property(element, "path")?
+        .ok_or("missing type path")?;
+    let tail = graph.property(&path, "tail")?.ok_or("missing type name")?;
+    let raw = tail
+        .as_array()
+        .and_then(|v| v.last())
+        .and_then(Value::as_str)
+        .ok_or("invalid type name")?
+        .to_owned();
+    let head = graph
+        .property(&path, "head")?
+        .ok_or("missing type package")?;
+    let head: Vec<String> = head
+        .as_array()
+        .ok_or("invalid type package")?
+        .iter()
+        .map(|v| v.as_str().unwrap_or("").to_owned())
+        .collect();
+    let kotlin_name = crate::template::native_android::effective_class_name(graph, element, rules)?;
+    let mut package = options.kotlin_base_package.clone();
+    package.extend(head.clone());
+    let package: Vec<String> = package.into_iter().map(|v| v.replace('_', "")).collect();
+    let jni_name = format!("{}_{}", package.join("_"), kotlin_name);
+    let mut cpp = options.cpp_root_namespace.clone();
+    cpp.extend(head);
+    cpp.push(name(&raw, true)?);
+    Ok(AndroidNamedPath {
+        raw_name: raw,
+        package,
+        jni_name,
+        cpp_header: format!("{}.h", cpp.join("/")),
+    })
+}
+
 /// Generate C++, Kotlin and JNI into memory before any filesystem writes.
 pub fn generate(
     model: &Model,
@@ -1253,9 +1616,27 @@ pub fn generate(
         job.get("property_overlays"),
         job.get("absent_properties"),
     )?;
+    crate::cpp_generation::derive_enumerator_values(&mut graph)?;
     // These derived getters have fixed values after the A1 inheritance and
     // constructor guard. Keep the adapter's canonical node identities.
     for node in graph.nodes.values_mut() {
+        if node.class.ends_with(".LimeEnumeration") {
+            let enumerators = node
+                .properties
+                .get("enumerators")
+                .cloned()
+                .ok_or("missing enumerators")?;
+            node.properties
+                .insert("uniqueEnumerators".into(), enumerators);
+            node.properties.insert("aliasEnumerators".into(), json!([]));
+            node.properties.insert("property".into(), Value::Null);
+        }
+        if node.class.ends_with(".LimeEnumerator") {
+            node.properties.insert("isAlias".into(), json!(false));
+        }
+        if node.class.ends_with(".LimeEnumerator") || node.class.ends_with(".LimeTypeAlias") {
+            node.properties.insert("property".into(), Value::Null);
+        }
         if node.class.ends_with(".LimeConstant") {
             // KotlinDocComment also serves property accessors; a constant has
             // no enclosing property in the JVM model.
@@ -1285,10 +1666,22 @@ pub fn generate(
         let basic = graph
             .property(&reference, "type")?
             .ok_or("missing return target")?;
-        let type_id = graph
-            .property(&basic, "typeId")?
-            .ok_or("missing return type ID")?;
-        let is_void = type_id.get("name").and_then(Value::as_str) == Some("VOID")
+        let basic_id = basic
+            .get("$ref")
+            .and_then(Value::as_str)
+            .ok_or("invalid return target")?;
+        let is_basic = graph
+            .nodes
+            .get(basic_id)
+            .ok_or("missing return target")?
+            .class
+            .ends_with(".LimeBasicType");
+        let is_void = is_basic
+            && graph
+                .property(&basic, "typeId")?
+                .and_then(|v| v.get("name").and_then(Value::as_str).map(str::to_owned))
+                .as_deref()
+                == Some("VOID")
             && graph
                 .property(&reference, "isNullable")?
                 .and_then(|v| v.as_bool())
@@ -1352,43 +1745,53 @@ pub fn generate(
         );
     }
     for element in &elements {
-        let path = graph
-            .property(element, "path")?
-            .ok_or("missing class path")?;
-        let tail = graph.property(&path, "tail")?.ok_or("missing class name")?;
-        let raw_name = tail
-            .as_array()
-            .and_then(|v| v.last())
+        let id = element
+            .get("$ref")
             .and_then(Value::as_str)
-            .ok_or("invalid class name")?;
+            .ok_or("invalid element")?;
+        let kind = graph
+            .nodes
+            .get(id)
+            .ok_or("missing element")?
+            .class
+            .rsplit('.')
+            .next()
+            .unwrap_or("");
+        let AndroidNamedPath {
+            raw_name, package, ..
+        } = android_named_path(&graph, element, options, &rules)?;
         let class_name =
             crate::template::native_android::effective_class_name(&graph, element, &rules)?;
-        let head = graph
-            .property(&path, "head")?
-            .ok_or("missing class package")?;
-        let mut package = options.kotlin_base_package.clone();
-        package.extend(
-            head.as_array()
-                .ok_or("invalid class package")?
+        let mut imports = BTreeSet::new();
+        if kind == "LimeClass" {
+            let import_package: Vec<_> = full_internal
                 .iter()
-                .map(|v| v.as_str().unwrap_or("").to_owned()),
-        );
-        package = package.into_iter().map(|v| v.replace('_', "")).collect();
-        let import = format!("{}.NativeBase", full_internal.join("."));
-        let import_package: Vec<_> = full_internal
-            .iter()
-            .take_while(|s| s.chars().next().is_some_and(char::is_lowercase))
-            .cloned()
-            .collect();
-        let imports = if import_package == package {
-            vec![]
-        } else {
-            vec![import]
+                .take_while(|s| s.chars().next().is_some_and(char::is_lowercase))
+                .cloned()
+                .collect();
+            if import_package != package {
+                imports.insert(format!("{}.NativeBase", full_internal.join(".")));
+            }
+            for dep in android_enum_dependencies(&graph, element)? {
+                let dep_package = android_named_path(&graph, &dep, options, &rules)?.package;
+                if dep_package != package {
+                    let dep_name = crate::template::native_android::effective_class_name(
+                        &graph, &dep, &rules,
+                    )?;
+                    imports.insert(format!("{}.{dep_name}", dep_package.join(".")));
+                }
+            }
+        }
+        let content = match kind {
+            "LimeClass" => "kotlin/KotlinClass",
+            "LimeEnumeration" => "kotlin/KotlinEnumeration",
+            "LimeTypeAlias" => "kotlin/KotlinTypeAlias",
+            _ => return Err(format!("unsupported element {kind}")),
         };
-        let data = json!({"model":element,"modelName":raw_name,"contentTemplate":"kotlin/KotlinClass","package":package,"imports":imports,"optimizedLists":{},"optInAnnotationString":null,"internalApiAnnotation":null,"internalApiAnnotationClassPath":null,"noAttributes":false,"override":false,"isInterface":false,"isStructure":false,"isCached":false});
+        let data = json!({"model":element,"modelName":raw_name,"contentTemplate":content,"package":package,"imports":imports,"optimizedLists":{},"optInAnnotationString":null,"internalApiAnnotation":null,"internalApiAnnotationClassPath":null,"noAttributes":false,"override":false,"isInterface":false,"isStructure":false,"isCached":false});
         let contents = renderer
             .render("kotlin/KotlinFile", data)
-            .map_err(|e| format!("Kotlin class {class_name}: {e}"))?;
+            .map_err(|e| format!("Kotlin {class_name}: {e}"))?;
         push(
             &mut files,
             format!("android-kotlin/{}/{class_name}.kt", package.join("/")),
@@ -1450,79 +1853,96 @@ pub fn generate(
     }
     let include = |s: String| json!({"fileName":s,"isSystem":false});
     for element in &elements {
-        let path = graph
-            .property(element, "path")?
-            .ok_or("missing class path")?;
-        let tail = graph.property(&path, "tail")?.ok_or("missing class name")?;
-        let raw_name = tail
-            .as_array()
-            .and_then(|v| v.last())
+        let id = element
+            .get("$ref")
             .and_then(Value::as_str)
-            .ok_or("invalid class name")?;
-        let class_name =
-            crate::template::native_android::effective_class_name(&graph, element, &rules)?;
-        let head = graph
-            .property(&path, "head")?
-            .ok_or("missing class package")?;
-        let head: Vec<String> = head
-            .as_array()
-            .ok_or("invalid class package")?
-            .iter()
-            .map(|v| v.as_str().unwrap_or("").to_owned())
-            .collect();
-        let mut jni_parts = options.kotlin_base_package.clone();
-        jni_parts.extend(head.clone());
-        let jni_name = format!(
-            "{}_{}",
-            jni_parts
-                .iter()
-                .map(|v| v.replace('_', ""))
-                .collect::<Vec<_>>()
-                .join("_"),
-            class_name
-        );
+            .ok_or("invalid element")?;
+        let kind = graph
+            .nodes
+            .get(id)
+            .ok_or("missing element")?
+            .class
+            .rsplit('.')
+            .next()
+            .unwrap_or("");
+        if kind == "LimeTypeAlias" {
+            continue;
+        }
+        let AndroidNamedPath {
+            jni_name,
+            cpp_header,
+            ..
+        } = android_named_path(&graph, element, options, &rules)?;
         let conversion = format!("{jni_name}__Conversion");
-        let mut cpp_path = options.cpp_root_namespace.clone();
-        cpp_path.extend(head);
-        cpp_path.push(name(raw_name, true)?);
-        let cpp_header = format!("{}.h", cpp_path.join("/"));
+        if kind == "LimeEnumeration" {
+            let mut data = json!({"enum":element,"includes":[include(cpp_header)],"internalNamespace":options.cpp_internal_namespace,"platformName":"kotlin"});
+            let contents = renderer
+                .render("jni/EnumConversionHeader", data.clone())
+                .map_err(|e| format!("enum header {jni_name}: {e}"))?;
+            push(
+                &mut files,
+                format!("android-kotlin/jni/{conversion}.h"),
+                SourceSet::MAIN,
+                contents,
+            );
+            data["includes"] = json!([include(format!("{conversion}.h"))]);
+            let contents = renderer
+                .render("jni/EnumConversionImplementation", data)
+                .map_err(|e| format!("enum implementation {jni_name}: {e}"))?;
+            push(
+                &mut files,
+                format!("android-kotlin/jni/{conversion}.cpp"),
+                SourceSet::MAIN,
+                contents,
+            );
+            continue;
+        }
+        let mut deps = Vec::new();
+        for dep in android_enum_dependencies(&graph, element)? {
+            let dep_jni = android_named_path(&graph, &dep, options, &rules)?.jni_name;
+            deps.push(format!("{dep_jni}__Conversion.h"));
+        }
+        deps.sort();
+        deps.dedup();
         let mut data = json!({"container":element,"internalNamespace":options.cpp_internal_namespace,"platformName":"kotlin"});
         let contents = renderer
             .render("jni/Header", data.clone())
-            .map_err(|e| format!("JNI header {class_name}: {e}"))?;
+            .map_err(|e| format!("JNI header {jni_name}: {e}"))?;
         push(
             &mut files,
             format!("android-kotlin/jni/{jni_name}.h"),
             SourceSet::MAIN,
             contents,
         );
-        data["includes"] = json!([
-            include(format!("{jni_name}.h")),
-            include(format!("{conversion}.h"))
-        ]);
+        let mut includes = vec![format!("{jni_name}.h"), format!("{conversion}.h")];
+        includes.extend(deps.iter().cloned());
+        includes.sort();
+        data["includes"] = json!(includes.into_iter().map(include).collect::<Vec<_>>());
         let contents = renderer
             .render("jni/Implementation", data)
-            .map_err(|e| format!("JNI implementation {class_name}: {e}"))?;
+            .map_err(|e| format!("JNI implementation {jni_name}: {e}"))?;
         push(
             &mut files,
             format!("android-kotlin/jni/{jni_name}.cpp"),
             SourceSet::MAIN,
             contents,
         );
-        let mut data = json!({"model":element,"includes":[include(cpp_header)],"basePackages":options.kotlin_base_package,"internalPackages":full_internal,"internalNamespace":options.cpp_internal_namespace,"descendantInterfaces":{},"platformName":"kotlin"});
+        let mut includes = vec![include(cpp_header)];
+        includes.extend(deps.iter().map(|s| include(s.clone())));
+        let mut data = json!({"model":element,"includes":includes,"basePackages":options.kotlin_base_package,"internalPackages":full_internal,"internalNamespace":options.cpp_internal_namespace,"descendantInterfaces":{},"platformName":"kotlin"});
         let contents = renderer
             .render("jni/InstanceConversionHeader", data.clone())
-            .map_err(|e| format!("JNI conversion header {class_name}: {e}"))?;
+            .map_err(|e| format!("JNI conversion header {jni_name}: {e}"))?;
         push(
             &mut files,
             format!("android-kotlin/jni/{conversion}.h"),
             SourceSet::MAIN,
             contents,
         );
-        data["includes"] = Value::Array(vec![include(format!("{conversion}.h"))]);
+        data["includes"] = json!([include(format!("{conversion}.h"))]);
         let contents = renderer
             .render("jni/InstanceConversionImplementation", data)
-            .map_err(|e| format!("JNI conversion implementation {class_name}: {e}"))?;
+            .map_err(|e| format!("JNI conversion implementation {jni_name}: {e}"))?;
         push(
             &mut files,
             format!("android-kotlin/jni/{conversion}.cpp"),
@@ -1549,6 +1969,154 @@ mod tests {
             files: vec![parse("test.lime", text, false)?],
         };
         validate(&model, &Options::default())
+    }
+
+    fn check_sources(sources: &[&str], options: &Options) -> Result<(), String> {
+        let model = Model {
+            schema_version: 1,
+            files: sources
+                .iter()
+                .enumerate()
+                .map(|(i, source)| parse(&format!("{i}.lime"), source, false))
+                .collect::<Result<_, _>>()?,
+        };
+        validate(&model, options)
+    }
+
+    #[test]
+    fn named_types_resolve_across_packages_and_accept_supported_values() {
+        let types = r#"package transport.ty_pes
+            typealias Switch = Boolean
+            typealias Metric = Int
+            typealias Buffer = Blob
+            @Kotlin("Hue") enum Color { @Kotlin("scarlet") red = -2, green, blue = 9 }
+        "#;
+        let usage = r#"package app.view
+            import transport.ty_pes.Switch
+            import transport.ty_pes.Metric
+            import transport.ty_pes.Buffer
+            import transport.ty_pes.Color
+            class Widget {
+                static property pending: Switch?
+                static property primary: Color?
+                static fun setTone(color: Color, buffer: Buffer?): Metric
+                static fun setTone(code: Metric, buffer: Buffer?): Color
+            }
+        "#;
+        check_sources(&[types, usage], &Options::default()).unwrap();
+        let mut options = Options::default();
+        options
+            .name_rules
+            .insert("enumerator".into(), "lowerCamelCase".into());
+        options
+            .name_rules
+            .insert("type.suffix".into(), "Type".into());
+        check_sources(&[types, usage], &options).unwrap();
+    }
+
+    #[test]
+    fn named_type_guards_reject_unsupported_shapes_and_collisions() {
+        for source in [
+            "typealias A = Int?",
+            "typealias A = Int\ntypealias B = A",
+            "enum E { one }\ntypealias A = E",
+            "typealias A = Void",
+            "enum E { one = 1, two = 1 }",
+            "enum E { one = 2147483648 }",
+            "enum E { one = 2147483647, two }",
+            "enum E { one = -2147483649 }",
+            "enum E { one, @Kotlin(\"ONE\") other }",
+            "enum E { one = 1, two = one }",
+            "class JvmField {}\nenum E { one }",
+            "class ByteArray {}\ntypealias Data = Blob",
+            "typealias A = Int\nclass C { static fun f(v: A)\nstatic fun f(v: UShort) }",
+            "typealias A = Boolean\nclass C { static property ready: A\nstatic fun isReady() }",
+            "enum E { a }\nclass C { static fun f(v: E)\nstatic fun f(v: E?) }",
+        ] {
+            assert!(
+                check_sources(&[&format!("package p\n{source}")], &Options::default()).is_err(),
+                "accepted {source}"
+            );
+        }
+        check_sources(
+            &["package p\nenum E { a = -2147483648, b = 2147483647 }"],
+            &Options::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn enum_names_cannot_shadow_generated_kotlin_members() {
+        for source in [
+            "@Kotlin(\"Companion\") enum E { a }",
+            "enum companion { a }",
+            "enum E { @Kotlin(\"name\") a }",
+            "enum E { @Kotlin(\"ordinal\") a }",
+            "enum E { @Kotlin(\"JvmField\") a }",
+        ] {
+            let failure =
+                check_sources(&[&format!("package p\n{source}")], &Options::default()).unwrap_err();
+            assert!(failure.contains("enum"), "unexpected failure: {failure}");
+        }
+        for (rule, entry) in [
+            ("lowerCamelCase", "name"),
+            ("lowerCamelCase", "ordinal"),
+            ("UpperCamelCase", "jvm_field"),
+        ] {
+            let mut options = Options::default();
+            options.name_rules.insert("enumerator".into(), rule.into());
+            let failure = check_sources(&[&format!("package p\nenum E {{ {entry} }}")], &options)
+                .unwrap_err();
+            assert!(
+                failure.contains("enumerator"),
+                "unexpected failure: {failure}"
+            );
+        }
+        let mut options = Options::default();
+        options
+            .name_rules
+            .insert("type".into(), "UpperCamelCase".into());
+        let failure = check_sources(&["package p\nenum companion { a }"], &options).unwrap_err();
+        assert!(failure.contains("Companion"), "{failure}");
+    }
+
+    #[test]
+    fn imported_names_cannot_shadow_blob_or_jvm_field() {
+        for (types, usage, error) in [
+            ("package types\nenum ByteArray { a }", "package usecase\nimport types.ByteArray\nclass C { static fun f(x: ByteArray, b: Blob) }", "ByteArray"),
+            ("package types\nenum JvmField { a }", "package usecase\nimport types.JvmField\nclass C { const X: Int = 1\n static fun f(x: JvmField) }", "JvmField"),
+        ] {
+            let failure = check_sources(&[types, usage], &Options::default()).unwrap_err();
+            assert!(failure.contains(error), "unexpected failure: {failure}");
+        }
+    }
+
+    #[test]
+    fn enum_imports_and_file_facades_have_unique_names() {
+        let one = "package one\nenum Tone { a }";
+        let two = "package two\nenum Tone { b }";
+        let usage = "package usecase\nclass C { static fun f(x: one.Tone, y: two.Tone) }";
+        let failure = check_sources(&[one, two, usage], &Options::default()).unwrap_err();
+        assert!(failure.contains("colliding referenced type"), "{failure}");
+        let usage = "package usecase\nclass Tone { static fun f(x: one.Tone) }";
+        let failure = check_sources(&[one, usage], &Options::default()).unwrap_err();
+        assert!(failure.contains("colliding referenced type"), "{failure}");
+        let failure = check_sources(
+            &["package p\ntypealias Foo = Int\nclass FooExtensions {}"],
+            &Options::default(),
+        )
+        .unwrap_err();
+        assert!(failure.contains("facade"), "{failure}");
+        let failure = check_sources(
+            &[
+                "package p\ntypealias Foo = Int",
+                "package p.FooExtensions\nclass C {}",
+            ],
+            &Options::default(),
+        )
+        .unwrap_err();
+        assert!(failure.contains("facade"), "{failure}");
+        check_sources(&["package p\nenum A { x }\nenum B { y }\nclass C { static fun f(x: A)\n static fun f(x: B) }"], &Options::default()).unwrap();
     }
 
     #[test]

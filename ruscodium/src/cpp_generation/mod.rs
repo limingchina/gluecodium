@@ -426,7 +426,7 @@ fn live_nodes(graph: &Graph) -> Result<BTreeSet<String>, String> {
     }
     Ok(live)
 }
-fn derive_enumerator_values(graph: &mut Graph) -> Result<(), String> {
+pub(crate) fn derive_enumerator_values(graph: &mut Graph) -> Result<(), String> {
     let live = live_nodes(graph)?;
     let mut int_ref = graph.nodes.iter().find_map(|(id, n)| {
         if !n.class.ends_with(".LimeBasicTypeRef") {

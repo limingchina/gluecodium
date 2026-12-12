@@ -96,6 +96,34 @@ Kotlin/JVM parameter descriptors after widening unsigned types. For example,
 map to boxed `Short?`. Scalar and nullable scalar overloads are distinct.
 `String` and `String?` (and `Blob` and `Blob?`) share JVM descriptors.
 
+Top-level type aliases may directly name any of the thirteen non-null scalar,
+`String`, and `Blob` types. Their uses may be nullable. Kotlin signatures and
+JVM overload checks use the expanded type. Top-level enums support distinct
+signed 32-bit integer values, including implicit increments, and may appear in
+nullable and non-null static method and property types across input files.
+Enum type and entry names support the same Kotlin naming rules and explicit
+`@Kotlin` names. Alias chains, nullable alias targets, enum aliases, and enum
+values that reference constants or use other expressions remain unsupported.
+
+To generate bindings for types in a different package, pass both files
+to the same invocation. From the `ruscodium` directory, try the example
+used by the [Kotlin consumer](tools/android-kotlin-oracle/NamedUseConsumer.kt).
+
+```sh
+cargo run --release -- compile-android-kotlin \
+  --input tools/android-kotlin-oracle/NamedTypes.lime \
+  --input tools/android-kotlin-oracle/NamedUse.lime \
+  --templates ../gluecodium/src/main/resources/templates \
+  --output out-named
+```
+
+In `out-named/android-kotlin/com/example/app/view/Widget.kt`, the nullable
+`Switch` property generates `isPending(): Boolean?` and `setPending(Boolean?)`.
+The two `setTone` overloads take `Hue` and `Int` as their first arguments.
+`Hue` is the explicit Kotlin name of the LIME enum `Color`. Its nullable
+and non-null forms share a JVM descriptor, so nullability alone cannot
+distinguish overloads.
+
 The original JNI runtime can emit OpenJDK `-Xcheck:jni` warnings for present
 boxed scalar arguments. Its wrapper-value calls do not check for a pending
 exception before later JNI work. The live reference generator exhibits the same
@@ -146,7 +174,8 @@ to produce a valid Kotlin name. The generated C++ identifier must also be
 valid. Quote each package component individually.
 
 Use `@Kotlin("name")` or `@Kotlin(Name = "name")` on a supported class,
-static function, parameter, explicit property accessor or class constant.
+type alias, enum, enum entry, static function, parameter, explicit property
+accessor or class constant.
 The new name preserves its spelling, including case and underscores. JNI
 uses the corresponding JVM name and C++ generation uses the original LIME
 name. The annotation accepts one string containing an unescaped ASCII
