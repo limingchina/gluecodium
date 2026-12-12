@@ -479,7 +479,7 @@ impl Resolver {
                 Ok(format!("{prefix}.{suffix}"))
             }
             "LimeValue$Literal" => {
-                let typ = get(g, &get(g, v, "typeRef")?, "type")?;
+                let typ = expanded_type(g, &get(g, v, "typeRef")?)?;
                 let id = get(g, &typ, "typeId")?;
                 let id = id
                     .get("name")
@@ -494,7 +494,11 @@ impl Resolver {
                     "UINT32" | "UINT64" | "INT64" => "L",
                     _ => "",
                 };
-                Ok(format!("{value}{suffix}"))
+                if id == "STRING" {
+                    Ok(format!("\"{value}\""))
+                } else {
+                    Ok(format!("{value}{suffix}"))
+                }
             }
             _ => Err(format!("unsupported Android/Kotlin name receiver {kind}")),
         }
@@ -544,10 +548,26 @@ impl Resolver {
         match name {
             "shouldRetain" | "needsDisposer" => Ok(true),
             "needsCompanionObject" => Ok(class(g, v)? != "LimeStruct"),
-            "needsAllFieldsConstructor" => Ok(get(g, v, "initializedFields")?
-                .as_array()
-                .ok_or("invalid initialized fields")?
-                .is_empty()),
+            "needsAllFieldsConstructor" => {
+                let attrs = get(g, v, "attributes")?;
+                let immutable = g.property(&attrs, "immutable")?.is_some();
+                if immutable {
+                    Ok(get(g, v, "allFieldsConstructor")?.is_null())
+                } else {
+                    Ok(get(g, v, "fieldConstructors")?
+                        .as_array()
+                        .ok_or("invalid field constructors")?
+                        .is_empty()
+                        && get(g, v, "initializedFields")?
+                            .as_array()
+                            .ok_or("invalid initialized fields")?
+                            .is_empty())
+                }
+            }
+            "hasImmutableFields" => {
+                let attrs = get(g, v, "attributes")?;
+                Ok(g.property(&attrs, "immutable")?.is_some())
+            }
             "isJniPrimitive" => {
                 if !matches!(
                     class(g, v)?,
@@ -595,7 +615,7 @@ impl Resolver {
             "hasAnyComment" => self.has_comment(g, v),
             "hidesFreeArgsConstructor"
             | "hidesAllArgsConstructor"
-            | "hasImmutableFields"
+            | "hidesConstructor"
             | "hasExternalGetterName"
             | "hasExternalSetterName"
             | "hasCppGetter"
@@ -624,6 +644,7 @@ impl Resolver {
                 | "LimeEnumeration"
                 | "LimeEnumerator"
                 | "LimeTypeAlias"
+                | "LimeFieldConstructor"
         ) {
             return Ok(false);
         }
@@ -634,6 +655,12 @@ impl Resolver {
         };
         if nonempty(&get(g, v, "comment")?)? {
             return Ok(true);
+        }
+        if kind == "LimeFieldConstructor" {
+            let owner = get(g, v, "struct")?;
+            if nonempty(&get(g, &owner, "constructorComment")?)? {
+                return Ok(true);
+            }
         }
         if kind == "LimeFunction" {
             let ret = get(g, v, "returnType")?;
@@ -657,6 +684,7 @@ impl Resolver {
             | "needsAllFieldsConstructor"
             | "hidesFreeArgsConstructor"
             | "hidesAllArgsConstructor"
+            | "hidesConstructor"
             | "hasImmutableFields"
             | "hasExternalGetterName"
             | "hasExternalSetterName"

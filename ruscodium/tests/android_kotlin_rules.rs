@@ -759,6 +759,106 @@ fn implicit_struct_constructors_preserve_field_order_and_null_defaults() {
 }
 
 #[test]
+fn explicit_constructors_preserve_order_for_kotlin_and_native_construction() {
+    let files = generate(
+        &model(
+            r#"@Kotlin("Window")
+            @Immutable
+            struct Span {
+                @Kotlin("lower") start: Int
+                finish: Int = 30
+                title: String = "default"
+                // From a start.
+                field constructor(start)
+                field constructor(finish, title, start)
+            }
+            struct Options {
+                selected: Boolean = true
+                scale: Float = 1.5
+                limit: UInt = 4294967295
+                note: String? = null
+                field constructor()
+                field constructor(limit, selected)
+            }"#,
+        ),
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let find = |file: &str| {
+        &files
+            .iter()
+            .find(|f| f.path.ends_with(file))
+            .unwrap()
+            .contents
+    };
+    let window = find("Window.kt");
+    assert_eq!(window.matches("constructor(").count(), 2);
+    assert!(window.contains("@JvmField val lower: Int"));
+    assert!(window.contains("From a start."));
+    assert!(window.contains("@param lower"));
+    assert!(window.contains("constructor(lower: Int)"));
+    assert!(window.contains("this.finish = 30"));
+    assert!(window.contains(r#"this.title = "default""#));
+    assert!(window.contains("constructor(finish: Int, title: String, lower: Int)"));
+    let jni = find("com_example_sample_Window__Conversion.cpp");
+    assert!(jni.contains(
+        "return ::sample::Span(std::move(n_finish), std::move(n_title), std::move(n_start));"
+    ));
+    assert!(find("Span.h").contains("const int32_t start;"));
+
+    let options = find("Options.kt");
+    assert_eq!(options.matches("constructor(").count(), 2);
+    assert!(options.contains("constructor()"));
+    assert!(options.contains("constructor(limit: Long, selected: Boolean)"));
+    assert!(options.contains("this.selected = true"));
+    assert!(options.contains("this.limit = 4294967295L"));
+    assert!(options.contains("this.note = null"));
+    assert_eq!(options.matches("this.scale = 1.5f").count(), 2);
+}
+
+#[test]
+fn immutable_structs_get_an_all_fields_constructor_when_needed() {
+    let files = generate(
+        &model(
+            r#"typealias Count = UInt
+            @Immutable struct Full { amount: Count }
+            @Immutable struct WithDefaults {
+                amount: Count = 42
+                name: String
+            }
+            @Immutable struct WithSelection {
+                amount: Count = 42
+                name: String
+                field constructor(name)
+            }"#,
+        ),
+        root().join("gluecodium/src/main/resources/templates"),
+        &Options::default(),
+    )
+    .unwrap();
+    let find = |file: &str| {
+        &files
+            .iter()
+            .find(|f| f.path.ends_with(file))
+            .unwrap()
+            .contents
+    };
+    assert_eq!(find("Full.kt").matches("constructor(").count(), 1);
+    for name in ["WithDefaults", "WithSelection"] {
+        let source = find(&format!("{name}.kt"));
+        assert_eq!(source.matches("constructor(").count(), 2);
+        assert!(source.contains("constructor(name: String)"));
+        assert!(source.contains("this.amount = 42L"));
+        assert!(source.contains("constructor(amount: Long, name: String)"));
+        let jni = find(&format!("com_example_sample_{name}__Conversion.cpp"));
+        assert!(jni.contains(&format!(
+            "return ::sample::{name}(std::move(n_amount), std::move(n_name));"
+        )));
+    }
+}
+
+#[test]
 fn static_properties_render_all_supported_value_types() {
     let types = [
         ("Byte", "Byte", "jbyte"),

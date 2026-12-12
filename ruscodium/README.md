@@ -128,10 +128,11 @@ distinguish overloads.
 
 A top-level struct can contain one or more scalar, String, Blob, direct
 builtin alias or enum fields. Use it as a nullable or non-null static method
-parameter, result or property. Kotlin exposes each field as a mutable
-`@JvmField`. The generated constructor takes required fields in declaration
-order. Nullable fields start at `null`. A struct with only nullable fields
-has a zero-argument constructor.
+parameter, result or property. By default Kotlin exposes mutable `@JvmField`
+variables. When no constructor is specified, it generates one that takes
+only required fields in declaration order. Nullable fields default to
+`null` unless an explicit value is supplied. A struct with defaults for
+every field gets a zero-argument constructor.
 
 ```lime
 package sample
@@ -161,11 +162,57 @@ fun mirrorLabeledPoint(): Point {
 ```
 
 JNI converts these records by value. Changing a returned record does
-not update a stored native value. Explicit defaults, explicit constructors,
-immutable structs, nested structs, struct-valued fields and methods on
-structs remain unsupported. For a complete example, see the
+not update a stored native value. See the
 [struct definitions](tools/android-kotlin-oracle/StructTypes.lime) and
-[static API](tools/android-kotlin-oracle/StructUse.lime).
+[static API](tools/android-kotlin-oracle/StructUse.lime) for a complete example.
+
+### Defaults, field constructors and immutable structs
+
+Use `field constructor(...)` to choose the fields and their order. Each
+constructor must include every required field exactly once. Omitted fields
+take their defaults. Use `field constructor()` when all fields have defaults
+and you want an explicit no-argument overload.
+
+```lime
+package sample
+@Immutable
+struct Span {
+    start: Int
+    finish: Int = 30
+    label: String = "open"
+    field constructor(start)
+    field constructor(finish, label, start)
+}
+class Bounds {
+    static fun copy(input: Span): Span
+}
+```
+
+Kotlin exposes the fields of an `@Immutable` struct as `@JvmField val`.
+The second constructor above lists every field. Both Kotlin and JNI use
+its declared order. If no constructor lists every field, an immutable
+struct also gets an all-fields constructor in field declaration order.
+
+```kotlin
+import com.example.sample.Bounds
+import com.example.sample.Span
+
+fun checkBounds() {
+    val short = Span(5)
+    check(short.finish == 30 && short.label == "open")
+    val full = Bounds.copy(Span(90, "closed", 10))
+    check(full.start == 10 && full.finish == 90 && full.label == "closed")
+}
+```
+
+Defaults support finite decimal numbers, Booleans, simple printable ASCII
+strings and `null` on nullable fields, including compatible builtin aliases.
+Use a decimal point or exponent for floating-point values. Numeric limits
+match the scalar constants below. Strings containing escapes or dollar
+signs, enum or constant references, and non-null Blob defaults remain
+unsupported. Constructors must have distinct signatures after Kotlin type
+widening and JVM erasure. Custom native constructors, positional defaults,
+nested structs, struct-valued fields and methods on structs remain deferred.
 
 ### Runtime and documentation
 

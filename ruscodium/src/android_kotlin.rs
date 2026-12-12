@@ -1,4 +1,4 @@
-//! Guarded Android/Kotlin scalar backend. The guard is intentionally applied
+//! Guarded Android/Kotlin backend. The guard is intentionally applied
 //! before the C++ graph adapter: C++-specific filtering is inert in this slice.
 use crate::{Decl, Model, TypeRef};
 use serde::Deserialize;
@@ -159,33 +159,36 @@ fn insert_package_paths(paths: &mut BTreeSet<String>, package: &str) {
     }
 }
 fn kotlin_override(d: &Decl) -> Result<Option<String>, String> {
-    if d.annotations.is_empty() {
-        return Ok(None);
+    let mut result = None;
+    let mut immutable = false;
+    for a in &d.annotations {
+        if a.raw.contains('`')
+            && crate::lex("annotation", &a.raw)?
+                .iter()
+                .any(|token| token.kind == "id" && token.text.starts_with('`'))
+        {
+            return Err("unsupported quoted annotation name or key".into());
+        }
+        if a.name == "Immutable" && d.kind == "struct" && a.values.is_empty() && !immutable {
+            immutable = true;
+            continue;
+        }
+        if a.name != "Kotlin" || result.is_some() || a.values.len() != 1 || a.raw.contains('[') {
+            return Err("unsupported annotations".into());
+        }
+        let v = &a.values[0];
+        if !matches!(v.name.as_deref(), None | Some("Name")) || v.values.len() != 1 {
+            return Err("unsupported Kotlin annotation".into());
+        }
+        let value = crate::decode_lime_string(&v.values[0]).map_err(|_| "invalid Kotlin name")?;
+        if !kotlin_identifier(&value) {
+            return Err(format!("invalid Kotlin name {value:?}"));
+        }
+        result = Some(value);
     }
-    if d.annotations.len() != 1 {
-        return Err("unsupported annotations".into());
-    }
-    let a = &d.annotations[0];
-    if a.raw.contains('`')
-        && crate::lex("annotation", &a.raw)?
-            .iter()
-            .any(|token| token.kind == "id" && token.text.starts_with('`'))
-    {
-        return Err("unsupported quoted annotation name or key".into());
-    }
-    if a.name != "Kotlin" || a.values.len() != 1 || a.raw.contains('[') {
-        return Err("unsupported annotations".into());
-    }
-    let v = &a.values[0];
-    if !matches!(v.name.as_deref(), None | Some("Name")) || v.values.len() != 1 {
-        return Err("unsupported Kotlin annotation".into());
-    }
-    let value = crate::decode_lime_string(&v.values[0]).map_err(|_| "invalid Kotlin name")?;
-    if !kotlin_identifier(&value) {
-        return Err(format!("invalid Kotlin name {value:?}"));
-    }
-    Ok(Some(value))
+    Ok(result)
 }
+
 fn reserved(s: &str) -> bool {
     [
         "abstract",
@@ -464,7 +467,55 @@ fn validate_enum(
     Ok(())
 }
 
-// Nullable fields default to null and do not appear in the Kotlin constructor.
+// Field defaults are deliberately limited to spellings that both unchanged
+// production renderers can emit safely. Nullability belongs to the use site,
+// including when the field uses a builtin alias.
+fn validate_field_default(field: &Decl, t: &TypeRef, effective: &TypeRef) -> Result<(), String> {
+    let literal = match (&field.value, &field.literal) {
+        (None, None) => return Ok(()),
+        (Some(value), Some(literal)) if value == &literal.raw => literal,
+        _ => return Err("invalid field default".into()),
+    };
+    if literal.name.is_some() || !literal.children.is_empty() {
+        return Err("unsupported field default".into());
+    }
+    if literal.kind == "null" {
+        return if t.nullable && literal.raw == "null" {
+            Ok(())
+        } else {
+            Err("null requires a nullable field".into())
+        };
+    }
+    if !effective.builtin {
+        return Err("unsupported named field default".into());
+    }
+    if effective.name == "String" {
+        let bytes = literal.raw.as_bytes();
+        return if literal.kind == "string"
+            && bytes.len() >= 2
+            && bytes[0] == b'"'
+            && bytes[bytes.len() - 1] == b'"'
+            && bytes[1..bytes.len() - 1]
+                .iter()
+                .all(|&c| (0x20..=0x7e).contains(&c) && !matches!(c, b'"' | b'\\' | b'$'))
+        {
+            Ok(())
+        } else {
+            Err("unsupported String field default".into())
+        };
+    }
+    if effective.name == "Blob" {
+        return Err("unsupported Blob field default".into());
+    }
+    let compact: String = literal.raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if literal.kind == "number"
+        && ["NaN", "Infinity", "+Infinity", "-Infinity"].contains(&compact.as_str())
+    {
+        return Err("non-finite field default".into());
+    }
+    scalar_literal(effective, literal)
+}
+
 fn validate_struct(
     d: &Decl,
     rules: &BTreeMap<String, String>,
@@ -475,12 +526,37 @@ fn validate_struct(
     if d.ty.is_some() || !d.params.is_empty() || d.throws.is_some() || d.children.is_empty() {
         return Err("unsupported struct".into());
     }
+    let immutable = d.annotations.iter().any(|a| a.name == "Immutable");
     let mut kotlin_fields = BTreeSet::new();
     let mut cpp_fields = BTreeSet::new();
-    // The JVM includes the receiver in its limit of 255 parameter slots.
-    let mut slots = 1usize;
+    struct Field {
+        descriptor: String,
+        cpp_type: (String, bool),
+        defaulted: bool,
+    }
+    let mut fields = BTreeMap::new();
+    let mut ordered = Vec::new();
+    let mut ctors = Vec::new();
     for field in &d.children {
-        let explicit = plain(field, true)?;
+        if field.kind == "field_constructor" {
+            plain(field, false)?;
+            documentation(field, DocumentationKind::Plain)?;
+            if !field.modifiers.is_empty()
+                || !field.parents.is_empty()
+                || field.ty.is_some()
+                || !field.children.is_empty()
+                || field.throws.is_some()
+                || !field.return_docs.is_empty()
+            {
+                return Err("unsupported field constructor".into());
+            }
+            ctors.push(field);
+            continue;
+        }
+        if field.descriptor.is_some() || !field.throws_docs.is_empty() {
+            return Err("unsupported struct field".into());
+        }
+        let explicit = kotlin_override(field)?;
         documentation(field, DocumentationKind::Plain)?;
         if field.kind != "field"
             || !field.modifiers.is_empty()
@@ -494,14 +570,7 @@ fn validate_struct(
         }
         let t = field.ty.as_ref().ok_or("missing field type")?;
         let effective = effective_type(t, TypePosition::Field, named)?;
-        if !t.nullable {
-            let descriptor = type_descriptor(t, effective, named)?;
-            slots += if descriptor == "J" || descriptor == "D" {
-                2
-            } else {
-                1
-            };
-        }
+        validate_field_default(field, t, effective)?;
         let kotlin = match explicit {
             Some(n) => n,
             None => kotlin_name(rules, "field", &field.name, false)?,
@@ -522,9 +591,117 @@ fn validate_struct(
         {
             return Err(format!("reserved or colliding C++ struct field: {cpp}"));
         }
+        let descriptor = type_descriptor(t, effective, named)?;
+        let cpp_type = (
+            if effective.builtin {
+                effective.name.clone()
+            } else {
+                t.resolved.clone().unwrap_or_default()
+            },
+            t.nullable,
+        );
+        let defaulted = t.nullable || field.literal.is_some();
+        if fields
+            .insert(
+                field.name.as_str(),
+                Field {
+                    descriptor,
+                    cpp_type,
+                    defaulted,
+                },
+            )
+            .is_some()
+        {
+            return Err("duplicate struct field".into());
+        }
+        ordered.push(field.name.as_str());
     }
-    if slots > 255 {
-        return Err("JVM constructor parameter slot limit exceeded".into());
+    if ordered.is_empty() {
+        return Err("struct requires fields".into());
+    }
+    let mut signatures = BTreeSet::new();
+    let mut cpp_signatures = BTreeSet::new();
+    let mut add_constructor = |names: &[&str]| -> Result<(), String> {
+        let mut jvm = String::new();
+        let mut cpp = Vec::new();
+        let mut slots = 1usize;
+        for name in names {
+            let Field {
+                descriptor,
+                cpp_type,
+                ..
+            } = fields.get(name).ok_or("unknown constructor field")?;
+            slots += if descriptor == "J" || descriptor == "D" {
+                2
+            } else {
+                1
+            };
+            jvm.push_str(descriptor);
+            cpp.push(cpp_type.clone());
+        }
+        if slots > 255 {
+            return Err("JVM constructor parameter slot limit exceeded".into());
+        }
+        if !signatures.insert(jvm) {
+            return Err("Kotlin constructor signature collision".into());
+        }
+        if !cpp_signatures.insert(cpp) {
+            return Err("C++ constructor signature collision".into());
+        }
+        Ok(())
+    };
+    // Kotlin adds an all-fields overload to immutable structs when none
+    // of the source constructors already takes every field.
+    if ctors.is_empty() {
+        let required: Vec<_> = ordered
+            .iter()
+            .copied()
+            .filter(|n| !fields[n].defaulted)
+            .collect();
+        if required.len() != ordered.len() {
+            add_constructor(&required)?;
+        }
+        if immutable || required.len() == ordered.len() {
+            add_constructor(&ordered)?;
+        }
+    } else {
+        let mut has_all = false;
+        for ctor in ctors {
+            let mut selected = BTreeSet::new();
+            let mut names = Vec::new();
+            for param in &ctor.params {
+                plain(param, false)?;
+                if !param.docs.is_empty()
+                    || param.kind != "parameter"
+                    || param.ty.is_some()
+                    || !param.modifiers.is_empty()
+                    || !param.parents.is_empty()
+                    || !param.params.is_empty()
+                    || !param.children.is_empty()
+                    || param.throws.is_some()
+                    || !param.return_docs.is_empty()
+                {
+                    return Err("unsupported field constructor parameter".into());
+                }
+                if !fields.contains_key(param.name.as_str()) {
+                    return Err(format!("unknown constructor field: {}", param.name));
+                }
+                if !selected.insert(param.name.as_str()) {
+                    return Err(format!("repeated constructor field: {}", param.name));
+                }
+                names.push(param.name.as_str());
+            }
+            for (name, field) in &fields {
+                if !field.defaulted && !selected.contains(name) {
+                    return Err(format!("missing required constructor field: {name}"));
+                }
+            }
+            has_all |= names.len() == ordered.len();
+            add_constructor(&names)?;
+        }
+        if immutable && !has_all {
+            add_constructor(&ordered)?;
+        }
     }
     Ok(())
 }
@@ -638,6 +815,9 @@ fn constant_literal(d: &Decl) -> Result<(), String> {
     let t = d.ty.as_ref().ok_or("missing constant type")?;
     validate_type(t, TypePosition::Constant)?;
     let l = d.literal.as_ref().ok_or("missing constant literal")?;
+    scalar_literal(t, l)
+}
+fn scalar_literal(t: &TypeRef, l: &crate::Literal) -> Result<(), String> {
     if !l.children.is_empty() || l.name.is_some() {
         return Err("unsupported constant literal".into());
     }
@@ -1682,6 +1862,89 @@ fn android_named_path(
     })
 }
 
+// Nullable defaults are LimeValue$Null references. A missing default
+// designates a required field. Keep the selected fields in parameter order
+// for JNI construction and the omitted fields in declaration order for Kotlin.
+fn derive_struct_constructors(graph: &mut crate::template::Graph, id: &str) -> Result<(), String> {
+    use serde_json::{json, Value};
+    let item = json!({"$ref": id});
+    let fields = graph.property(&item, "fields")?.ok_or("missing fields")?;
+    let fields = fields.as_array().ok_or("invalid fields")?;
+    let mut initialized = Vec::new();
+    let mut uninitialized = Vec::new();
+    for field in fields {
+        if graph
+            .property(field, "defaultValue")?
+            .ok_or("missing field default")?
+            .is_null()
+        {
+            uninitialized.push(field.clone());
+        } else {
+            initialized.push(field.clone());
+        }
+    }
+    let constructors = graph
+        .property(&item, "fieldConstructors")?
+        .ok_or("missing field constructors")?;
+    let mut all_fields_constructor = Value::Null;
+    for constructor in constructors
+        .as_array()
+        .ok_or("invalid field constructors")?
+    {
+        let refs = graph
+            .property(constructor, "fieldRefs")?
+            .ok_or("missing field refs")?;
+        let mut selected = Vec::new();
+        let mut selected_ids = BTreeSet::new();
+        for field_ref in refs.as_array().ok_or("invalid field refs")? {
+            let field = graph
+                .property(field_ref, "element")?
+                .ok_or("missing field")?;
+            let field_id = field
+                .get("$ref")
+                .and_then(Value::as_str)
+                .ok_or("invalid field reference")?;
+            selected_ids.insert(field_id.to_owned());
+            selected.push(field);
+        }
+        let mut omitted = Vec::new();
+        for field in fields {
+            let field_id = field
+                .get("$ref")
+                .and_then(Value::as_str)
+                .ok_or("invalid struct field")?;
+            if !selected_ids.contains(field_id) {
+                omitted.push(field.clone());
+            }
+        }
+        if omitted.is_empty() && all_fields_constructor.is_null() {
+            all_fields_constructor = constructor.clone();
+        }
+        let constructor_id = constructor
+            .get("$ref")
+            .and_then(Value::as_str)
+            .ok_or("invalid constructor")?;
+        let node = graph
+            .nodes
+            .get_mut(constructor_id)
+            .ok_or("missing constructor")?;
+        node.properties
+            .insert("fields".into(), Value::Array(selected));
+        node.properties
+            .insert("omittedFields".into(), Value::Array(omitted));
+        node.properties.insert("struct".into(), item.clone());
+        node.properties.insert("thrownType".into(), Value::Null);
+    }
+    let node = graph.nodes.get_mut(id).ok_or("missing struct")?;
+    node.properties
+        .insert("initializedFields".into(), Value::Array(initialized));
+    node.properties
+        .insert("uninitializedFields".into(), Value::Array(uninitialized));
+    node.properties
+        .insert("allFieldsConstructor".into(), all_fields_constructor);
+    Ok(())
+}
+
 /// Generate C++, Kotlin and JNI into memory before any filesystem writes.
 pub fn generate(
     model: &Model,
@@ -1712,7 +1975,7 @@ pub fn generate(
     )?;
     crate::cpp_generation::derive_enumerator_values(&mut graph)?;
     // Derive template properties on the canonical graph after validating the
-    // supported declarations. None of these types owns an explicit constructor.
+    // supported declarations.
     let mut structs = Vec::new();
     for (id, node) in &mut graph.nodes {
         match node.class.rsplit('.').next().unwrap_or_default() {
@@ -1745,29 +2008,8 @@ pub fn generate(
         // KotlinDocComment also serves accessors. These nodes have no enclosing property.
         node.properties.insert("property".into(), Value::Null);
     }
-    // The adapter represents implicit nullable defaults as LimeValue$Null
-    // references. Only fields without a default are constructor parameters.
     for id in structs {
-        let item = json!({"$ref": id});
-        let fields = graph.property(&item, "fields")?.ok_or("missing fields")?;
-        let mut initialized = Vec::new();
-        let mut uninitialized = Vec::new();
-        for field in fields.as_array().ok_or("invalid fields")? {
-            if graph
-                .property(field, "defaultValue")?
-                .ok_or("missing field default")?
-                .is_null()
-            {
-                uninitialized.push(field.clone());
-            } else {
-                initialized.push(field.clone());
-            }
-        }
-        let node = graph.nodes.get_mut(&id).ok_or("missing struct")?;
-        node.properties
-            .insert("initializedFields".into(), json!(initialized));
-        node.properties
-            .insert("uninitializedFields".into(), json!(uninitialized));
+        derive_struct_constructors(&mut graph, &id)?;
     }
     let returns: Vec<_> = graph
         .nodes
@@ -2158,11 +2400,104 @@ mod tests {
     }
 
     #[test]
+    fn struct_defaults_constructors_and_immutable_are_guarded() {
+        for source in [
+            r#"typealias Count = UInt
+            @Kotlin("Window") @Immutable struct Span {
+                @Kotlin("lower") start: Int
+                finish: Int = 30
+                title: String = "default"
+                // From a start.
+                field constructor(start)
+                field constructor(finish, title, start)
+            }
+            struct Options {
+                selected: Boolean = true
+                scale: Float = 1.5
+                limit: Count = 4294967295
+                note: String? = null
+                num: Int? = 4
+                field constructor()
+                field constructor(limit, selected)
+            }"#,
+            "@Immutable struct S { a: Int b: String = \"hi\" }",
+            "struct S { x: Int? = null b: Boolean? = true d: Double? = 1.5 }",
+            "typealias Num = Long\nstruct S { n: Num? = 2 }",
+            "struct S { a: Int = 1 b: String = \"\" field constructor() }",
+        ] {
+            check(source).unwrap_or_else(|e| panic!("rejected {source}: {e}"));
+        }
+        for source in [
+            "struct S { a: Int b: Int = 1 field constructor(b) }",
+            "struct S { a: Int field constructor(a, a) }",
+            "struct S { a: Int field constructor(a, missing) }",
+            "struct S { a: Int = 1 b: Int = 2 field constructor(a) field constructor(b) }",
+            "struct S { a: UByte = 1 b: Short = 2 field constructor(a) field constructor(b) }",
+            "typealias Num = Int\nstruct S { a: Num = 1 b: Int = 2 field constructor(a) field constructor(b) }",
+            "@Immutable struct S { a: Int = 1 b: Int = 2 field constructor(b, a) field constructor(a, b) }",
+            "struct S { a: Int = null }",
+            "struct S { a: Int = 2147483648 }",
+            "struct S { a: UInt = -1 }",
+            "struct S { a: Float = NaN }",
+            "struct S { a: Float = 1 }",
+            "struct S { a: String = \"hello\\\\world\" }",
+            "struct S { a: String = \"$value\" }",
+            "struct S { a: Blob = [1] }",
+            "enum E { a } struct S { a: E = E.a }",
+            "@Immutable @Immutable struct S { a: Int }",
+            "@Immutable class C {}",
+            "struct S { a: Int field constructor(@Kotlin(\"b\") a) }",
+        ] {
+            assert!(check(source).is_err(), "accepted {source}");
+        }
+    }
+
+    #[test]
+    fn explicit_struct_constructor_slot_limit_uses_order_and_nullable_descriptors() {
+        let fields = |count: usize, ty: &str| -> String {
+            (0..count).map(|i| format!("f{i}: {ty} = null\n")).collect()
+        };
+        let args = |count: usize| -> String {
+            (0..count)
+                .map(|i| format!("f{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        check(&format!(
+            "struct S {{ {} field constructor({}) }}",
+            fields(254, "Double?"),
+            args(254)
+        ))
+        .unwrap();
+        assert!(check(&format!(
+            "struct S {{ {} field constructor({}) }}",
+            fields(255, "Double?"),
+            args(255)
+        ))
+        .is_err());
+        let wide = |count: usize| -> String {
+            (0..count)
+                .map(|i| format!("f{i}: Double = 1.0\n"))
+                .collect()
+        };
+        check(&format!(
+            "struct S {{ {} field constructor({}) }}",
+            wide(127),
+            args(127)
+        ))
+        .unwrap();
+        assert!(check(&format!(
+            "struct S {{ {} field constructor({}) }}",
+            wide(128),
+            args(128)
+        ))
+        .is_err());
+    }
+
+    #[test]
     fn structs_reject_unsupported_fields_shapes_and_collisions() {
         for source in [
             "struct Empty {}",
-            "struct S { x: Int = 1 }",
-            "struct S { x: Int? = null }",
             "struct S { x: Int\nstatic fun f() }",
             "struct S { x: Int\nconstructor() }",
             "struct S { x: Void }",
