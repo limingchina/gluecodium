@@ -581,18 +581,18 @@ Keep later-stage items open until their broader acceptance gates pass.
 
 ## A3f top-level structs and implicit constructors
 
-- [ ] Commit scope and acceptance checks before implementation.
-- [ ] Validate fields, supported types, names, imports and signature collisions.
+- [x] Commit scope and acceptance checks before implementation.
+- [x] Validate fields, supported types, names, imports and signature collisions.
   Keep rejected mixed inputs from modifying either output tree.
-- [ ] Render mutable Kotlin structs with required-field and zero-argument
+- [x] Render mutable Kotlin structs with required-field and zero-argument
   constructors, field documentation, renamed fields and nullable defaults.
-- [ ] Emit JNI conversion headers and implementations. Support struct references
+- [x] Emit JNI conversion headers and implementations. Support struct references
   in static functions, overloads and properties across packages.
-- [ ] Compare complete live JVM output trees, variants and empty-PATH output.
-- [ ] Inspect JVM descriptors and exercise field and constructor semantics,
+- [x] Compare complete live JVM output trees, variants and empty-PATH output.
+- [x] Inspect JVM descriptors and exercise field and constructor semantics,
   round trips, optional values, overloads and copying via host JNI and
   offline Robolectric. Verify both Android links and exports.
-- [ ] Finish independent review, release and regression checks, documentation,
+- [x] Finish independent review, release and regression checks, documentation,
   evidence and the update to stacked PR #15.
 
 ## Deferred Android/Kotlin parity
@@ -602,9 +602,10 @@ Keep later-stage items open until their broader acceptance gates pass.
   property documentation beyond A2g/A2h, and broader property and constant
   forms. Duplicate type disambiguation depends on named type-reference
   coverage in A3/A4.
-- [ ] Complete A3 beyond A3e with nullable, String/Blob and named constants,
+- [ ] Complete A3 beyond A3f with nullable, String/Blob and named constants,
   broader nullable and String/Blob APIs, alias chains, nullable alias targets,
-  aliases of named types, enum value aliases, structs/defaults/field constructors,
+  aliases of named types, enum value aliases, explicit field defaults and
+  constructors, immutable structs, nested and struct-valued fields,
   collections, Date/Duration/Locale and their converters.
 - [ ] A4: Constructors/instance APIs, nested types, interfaces/inheritance,
   wrapper-cache/no-cache ownership, equality and type repository behavior.
@@ -926,3 +927,25 @@ Keep later-stage items open until their broader acceptance gates pass.
   Clippy, 201 Rust tests, 53 Python tests, 318 installed templates and 41
   render fixtures passed. Both C++ paths matched 1,878 smoke and 1,160
   functional files, with two expected strict validation failures.
+- A3f release verification on clean `cf34acb2c` matched 5,975 files
+  across 93 live JVM comparisons. Nine struct cases cover all thirteen
+  builtin field types, direct aliases, enums, documentation, naming rules,
+  package options and changes to field types, names and nullability. The
+  multi-file input also generated with an empty `PATH`. All 219 rejection
+  cases preserved both output trees.
+  [A3f release evidence](tools/android-kotlin-oracle/results/a3f-evidence.json)
+- Kotlin and JNI checks verified required-field and zero-argument constructors,
+  field descriptors, nullable values, overloaded static methods, properties
+  and copy isolation. Both generators passed 61 offline Robolectric tests
+  each, including 47 selected upstream tests. The struct fixture reproduced
+  the same seven boxed-scalar CheckJNI warnings at six call sites for both
+  generators.
+  API 24 links and JNI exports passed on `arm64-v8a` and `x86_64`. Device
+  and emulator execution remain open.
+- Independent Sol 6.1 xhigh review found no outstanding issues in this scope.
+  Separate Kotlin 1.9.23 probes verified all thirteen nullable builtin field
+  types in both null and present states and ran the README example via JNI.
+  Formatting, all-target Clippy, 206 Rust tests, 53 Python tests,
+  318 installed templates and 41 render fixtures passed. Both C++ paths
+  matched 1,878 smoke and 1,160 functional files, with two expected strict
+  validation failures.

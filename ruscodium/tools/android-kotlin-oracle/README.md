@@ -181,5 +181,6 @@ The checked-in evidence covers the [initial scalar release](results/a1-evidence.
 [non-null String methods](results/a3a-evidence.json),
 [non-null Blob methods](results/a3b-evidence.json),
 [nullable built-in static methods](results/a3c-evidence.json),
-[built-in static property accessors](results/a3d-evidence.json), and
-[top-level aliases and enums](results/a3e-evidence.json).
+[built-in static property accessors](results/a3d-evidence.json),
+[top-level aliases and enums](results/a3e-evidence.json), and
+[mutable structs and implicit constructors](results/a3f-evidence.json).
