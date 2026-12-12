@@ -1,0 +1,46 @@
+package sample.platformdocs
+
+// Operates on a {@Kotlin JVM value}{@Cpp native value}.
+// {@Cpp @Kotlin Shared by both targets.}{@Java Describes a Java value.}
+class PlatformDocs {
+    // {@Kotlin Round trips the JVM value.}{@Cpp Round trips the native value.}
+    // @param[input_value] {@Kotlin The Kotlin input.}{@Cpp The native input.}
+    // @return {@Kotlin The Kotlin result.}{@Cpp The native result.}
+    @Kotlin("read_value")
+    static fun round_trip(@Kotlin("source_value") input_value: Int): Int
+
+    /* {@Kotlin Reads a wide value.} */
+    @Kotlin("read_value")
+    static fun round_trip(
+        /* {@Cpp The native wide value.} */ @Kotlin("wide_value") wide_value: Long
+    ): /* {@Swift The Swift result.} */ Long
+
+    // {@Kotlin Only Kotlin documents this function.}
+    static fun kotlin_only(): Void
+
+    // {@Cpp Only Cpp documents this function.}
+    static fun cpp_only(): Void
+
+    // {@Dart Visible to Dart.}
+    static fun ignored_only(): Void
+
+    // @value {@Kotlin The update flag.}{@Cpp The native update flag.}
+    // @description {@Cpp Native additional description.}{@Kotlin Kotlin additional description.}
+    // @get {@Kotlin Reads the update flag.}{@Cpp Reads the native flag.}
+    // @set {@Kotlin Writes the update flag.}{@Cpp Writes the native flag.}
+    static property enabled: Boolean
+
+    // @value {@Cpp The fixed native count.}
+    static property fixed: Int { get }
+
+    // A stored {@Cpp native }index.
+    static property index: Int {
+        // {@Kotlin Reads the index.}
+        @Kotlin("read_index") get
+        // {@Cpp Writes the native index.}
+        @Kotlin("write_index") set
+    }
+
+    // {@Cpp Native initial count.}{@Kotlin JVM initial}{@Kotlin  count.}{@Swift Swift initial count.}
+    const initial: Int = 7
+}

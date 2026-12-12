@@ -1,0 +1,10 @@
+package transport.ty_pes
+typealias Switch = Boolean
+typealias Metric = Int
+typealias Buffer = Blob
+@Kotlin("Hue")
+enum Color {
+ red = -2,
+ @Kotlin("VERDANT") green,
+ blue = 9
+}

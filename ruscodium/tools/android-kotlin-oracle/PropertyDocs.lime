@@ -1,0 +1,28 @@
+package sample.propdocs
+
+class PropertyDocs {
+    // @value Count kept by the native object.
+    // Holds a signed count.
+    // @description Read or update the count with either accessor.
+    // @get Reads the current count.
+    // @set Updates the current count.
+    static property count: Int
+
+    /* @value Whether updates are enabled.
+       @description This flag starts disabled. */
+    static property enabled: Boolean {
+        // Reads the current update flag.
+        @Kotlin("read_enabled")
+        get
+        // Changes the update flag.
+        @Kotlin("write_enabled")
+        set
+    }
+
+    // @value Fixed offset for each update.
+    static property fixed_offset: Long { get }
+
+    // @value Current index.
+    // @description This description covers both accessors.
+    static property index: Int
+}

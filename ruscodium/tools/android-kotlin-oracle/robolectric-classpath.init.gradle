@@ -1,0 +1,15 @@
+gradle.projectsEvaluated {
+    def functional = gradle.rootProject.project(':functional')
+    functional.tasks.register('ruscodiumRobolectricClasspath') {
+        doLast {
+            def test = functional.tasks.named('testReleaseUnitTest').get()
+            def cache = gradle.gradleUserHomeDir.toPath()
+            // Keep external runtime dependencies, including jars transformed from AARs.
+            def jars = test.classpath.files.findAll { entry ->
+                entry.isFile() && entry.name.endsWith('.jar') && entry.toPath().startsWith(cache)
+            }
+            new File(System.getProperty('ruscodium.robolectric.classpath')).text =
+                jars.collect { it.absolutePath }.join('\n') + '\n'
+        }
+    }
+}

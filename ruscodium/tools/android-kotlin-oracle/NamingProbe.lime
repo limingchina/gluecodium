@@ -1,0 +1,29 @@
+package sample.renames
+
+@Kotlin("Renamed_Api")
+class NamingProbe {
+    @Kotlin(Name = "RenamedValue")
+    const old_value: UInt = 4294967295
+
+    // Halves the integer.
+    // @param[input_arg] Integer to divide.
+    // @return The result.
+    @Kotlin("compute_value")
+    static fun old_int(@Kotlin("public_arg") input_arg: Int): Int
+
+    @Kotlin(Name = "compute_value")
+    static fun old_double(input: Double): Double
+
+    @Kotlin("pick_unsigned")
+    static fun pick(input: UInt): UInt
+
+    @Kotlin("pick_signed")
+    static fun pick(input: Long): Long
+
+    static property flag: Boolean {
+        @Kotlin("read_flag") get
+        @Kotlin(Name = "write_flag") set
+    }
+
+    static property count: UInt { get set }
+}

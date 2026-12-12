@@ -92,18 +92,51 @@ pub fn parse(name: &str, source: &str) -> Result<Vec<Node>, String> {
         // with those tags if they occupy the rest of the logical line.
         let mut prefix_cursor = line_start;
         let mut prefix_structural = true;
+        let mut inline_stack: Vec<String> = Vec::new();
+        let mut gaps = Vec::new();
         for i in indices.clone() {
             let tag = &tags[i];
+            let content = tag.content.as_str();
+            if !inline_stack.is_empty() {
+                match content.chars().next() {
+                    Some('#' | '^' | '+') => {
+                        if let Some(name) = content[1..].split_whitespace().next() {
+                            inline_stack.push(name.to_owned());
+                        }
+                    }
+                    Some('/')
+                        if inline_stack
+                            .last()
+                            .is_some_and(|name| name == content[1..].trim()) =>
+                    {
+                        inline_stack.pop();
+                    }
+                    _ => (),
+                }
+                prefix_cursor = tag.end;
+                continue;
+            }
+            if i > first_tag {
+                gaps.push((i - 1, tag.start));
+            }
             prefix_structural &= source[prefix_cursor..tag.start]
                 .chars()
                 .all(|c| c == ' ' || c == '\t' || c == '\r');
-            if tag.content.starts_with('+') && i > first_tag && prefix_structural {
-                tags[i].suppress_definition_newline = true;
+            if let Some(definition) = content.strip_prefix('+') {
+                if let Some(name) = definition.split_whitespace().next() {
+                    inline_stack.push(name.to_owned());
+                }
+                if i > first_tag && prefix_structural {
+                    tags[i].suppress_definition_newline = true;
+                    tags[first_tag].start = line_start;
+                    for (previous, next_start) in gaps.drain(..) {
+                        tags[previous].end = next_start;
+                    }
+                }
+            } else {
+                prefix_structural &=
+                    matches!(content.chars().next(), Some('!' | '#' | '^' | '/' | '>'));
             }
-            prefix_structural &= matches!(
-                tags[i].content.chars().next(),
-                Some('!' | '#' | '^' | '/' | '>')
-            );
             prefix_cursor = tags[i].end;
         }
         let mut text_cursor = line_start;

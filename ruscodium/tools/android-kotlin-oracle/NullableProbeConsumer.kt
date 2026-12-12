@@ -1,0 +1,95 @@
+import com.example.probe.NullableProbe
+fun verifyBindings(library: String) {
+  System.load(library)
+  check(NullableProbe.byteValue(null) == null)
+  val byte: Byte? = (-128).toByte()
+  check(NullableProbe.byteValue(byte) == byte)
+  check(NullableProbe.ubyteValue(null) == null)
+  val ubyte: Short? = 255.toShort()
+  check(NullableProbe.ubyteValue(ubyte) == ubyte)
+  check(NullableProbe.shortValue(null) == null)
+  val short: Short? = (-32768).toShort()
+  check(NullableProbe.shortValue(short) == short)
+  check(NullableProbe.ushortValue(null) == null)
+  val ushort: Int? = 65535
+  check(NullableProbe.ushortValue(ushort) == ushort)
+  check(NullableProbe.intValue(null) == null)
+  val int: Int? = Int.MIN_VALUE
+  check(NullableProbe.intValue(int) == int)
+  check(NullableProbe.uintValue(null) == null)
+  val uint: Long? = 4294967295L
+  check(NullableProbe.uintValue(uint) == uint)
+  check(NullableProbe.longValue(null) == null)
+  val long: Long? = Long.MIN_VALUE
+  check(NullableProbe.longValue(long) == long)
+  check(NullableProbe.ulongValue(null) == null)
+  val ulong: Long? = -1L
+  check(NullableProbe.ulongValue(ulong) == ulong)
+  check(NullableProbe.boolValue(null) == null)
+  val bool: Boolean? = true
+  check(NullableProbe.boolValue(bool) == bool)
+  check(NullableProbe.floatValue(null) == null)
+  val float: Float? = -0.0f
+  check(NullableProbe.floatValue(float) == float)
+  check(NullableProbe.doubleValue(null) == null)
+  val double: Double? = Double.NEGATIVE_INFINITY
+  check(NullableProbe.doubleValue(double) == double)
+  check(NullableProbe.stringValue(null) == null)
+  val string: String? = "a\u0000\u03bb\uD83D\uDE00"
+  check(NullableProbe.stringValue(string) == string)
+  check(NullableProbe.blobValue(null) == null)
+  val blob = byteArrayOf(-128, 0, 127)
+  check(NullableProbe.blobValue(blob)!!.contentEquals(blob))
+  check(NullableProbe.blobValue(byteArrayOf())!!.isEmpty())
+  val n: Int? = 40
+  check(NullableProbe.pick() == 7)
+  check(NullableProbe.pick(40) == 41)
+  check(NullableProbe.pick(n) == 42)
+  check(NullableProbe.pick(null) == null)
+  check(NullableProbe.empty() == null)
+  check(NullableProbe.pair(2, 0.5) == 2.5)
+  check(NullableProbe.pair(null, 0.5) == null)
+  check(NullableProbe.stringValue("") == "")
+  check(NullableProbe.present() == 0)
+  check(NullableProbe.nativeNullBlob()!!.isEmpty())
+  check(NullableProbe.blobState(null) == -1)
+  check(NullableProbe.blobState(byteArrayOf()) == 0)
+  check(NullableProbe.textBytes(null) == -1)
+  check(NullableProbe.textBytes("") == 0)
+  check(NullableProbe.textBytes("a\u0000\u03bb\uD83D\uDE00") == 11)
+  NullableProbe.observe(0, "", byteArrayOf())
+  check(NullableProbe.observed() == 7)
+  NullableProbe.observe(null, null, null)
+  check(NullableProbe.observed() == 0)
+  check(NullableProbe.ordered("", 3, byteArrayOf(), 4) == 10)
+  val pattern = ByteArray(256) { it.toByte() }
+  val copied = NullableProbe.blobValue(pattern)!!
+  pattern[0] = 99
+  check(copied[0] == 0.toByte())
+  check(NullableProbe.byteValue(0) == 0.toByte())
+  check(NullableProbe.ubyteValue(0) == 0.toShort())
+  check(NullableProbe.shortValue(0) == 0.toShort())
+  check(NullableProbe.ushortValue(0) == 0)
+  check(NullableProbe.intValue(0) == 0)
+  check(NullableProbe.uintValue(0) == 0L)
+  check(NullableProbe.longValue(0) == 0L)
+  check(NullableProbe.ulongValue(0) == 0L)
+  check(NullableProbe.byteValue(Byte.MAX_VALUE) == Byte.MAX_VALUE)
+  check(NullableProbe.shortValue(Short.MAX_VALUE) == Short.MAX_VALUE)
+  check(NullableProbe.intValue(Int.MAX_VALUE) == Int.MAX_VALUE)
+  check(NullableProbe.longValue(Long.MAX_VALUE) == Long.MAX_VALUE)
+  check(NullableProbe.boolValue(false) == false)
+  check(NullableProbe.floatValue(1.25f) == 1.25f)
+  check(NullableProbe.floatValue(Float.NEGATIVE_INFINITY) == Float.NEGATIVE_INFINITY)
+  check(NullableProbe.doubleValue(1.25) == 1.25)
+  check(NullableProbe.doubleValue(Double.POSITIVE_INFINITY) == Double.POSITIVE_INFINITY)
+  repeat(3) { check(NullableProbe.blobValue(copied)!!.contentEquals(copied)) }
+  check(NullableProbe.floatValue(Float.NaN)!!.isNaN())
+  check(NullableProbe.floatValue(Float.POSITIVE_INFINITY) == Float.POSITIVE_INFINITY)
+  check(NullableProbe.floatValue(-0.0f)!!.toBits() == (-0.0f).toBits())
+  check(NullableProbe.doubleValue(Double.NaN)!!.isNaN())
+  check(NullableProbe.doubleValue(-0.0)!!.toBits() == (-0.0).toBits())
+  println("Kotlin/JNI binding checks passed")
+}
+
+fun main(args: Array<String>) = verifyBindings(args.single())

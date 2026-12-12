@@ -1,0 +1,31 @@
+package transport.records
+typealias Count = UInt
+@Kotlin("Tone") enum Color { red = -2, green = 3 }
+// A **mutable** record.
+@Kotlin("Record") struct Packet {
+    // The renamed width.
+    @Kotlin("widthValue") width: Byte
+    ubyte_value: UByte
+    short_value: Short
+    ushort_value: UShort
+    int_value: Int
+    uint_value: UInt
+    long_value: Long
+    ulong_value: ULong
+    enabled: Boolean
+    float_value: Float
+    double_value: Double
+    label: String
+    bytes: Blob
+    count: Count
+    color: Color
+    optional_count: Count?
+    optional_int: Int?
+    optional_label: String?
+    optional_bytes: Blob?
+    optional_color: Color?
+}
+struct Maybe {
+    value: Int?
+    text: String?
+}

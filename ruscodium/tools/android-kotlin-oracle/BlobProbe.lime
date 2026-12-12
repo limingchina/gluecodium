@@ -1,0 +1,34 @@
+package sample.blobs
+
+class BlobProbe {
+    // Copies the supplied `ByteArray`.
+    // @param[input] Bytes to pass through JNI.
+    // @return The supplied bytes.
+    @Kotlin("relay_value")
+    static fun relay(@Kotlin("source_bytes") input: Blob): Blob
+
+    @Kotlin("relay_value")
+    static fun relay(input: String): String
+
+    @Kotlin("relay_value")
+    static fun relay(input: Int): Int
+
+    @Kotlin("relay_value")
+    static fun relay(): Blob
+
+    @Kotlin("relay_value")
+    static fun relay(input: Blob, count: Int): Blob
+
+    @Kotlin("relay_value")
+    static fun relay(count: Int, input: Blob): Blob
+
+    static fun joined(left: Blob, right: Blob, @Kotlin("byteArray") count: Int): Blob
+    static fun byte_count(input: Blob): Int
+    static fun rewrite(input: Blob): Blob
+    static fun consume(input: Blob): Void
+    static fun received(): Blob
+    static fun null_native(): Blob
+
+    static property calls: Int
+    const default_count: Int = 7
+}

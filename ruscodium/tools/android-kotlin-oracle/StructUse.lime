@@ -1,0 +1,11 @@
+package app.records
+import transport.records.Packet
+import transport.records.Maybe
+class Store {
+    static fun echo(value: Packet): Packet
+    static fun echo(value: Int): Packet?
+    static fun optional(value: Packet?): Packet?
+    static fun maybe(value: Maybe): Maybe
+    static property current: Packet?
+    static property required: Packet
+}

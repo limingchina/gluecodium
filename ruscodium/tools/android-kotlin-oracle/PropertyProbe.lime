@@ -1,0 +1,42 @@
+package probe
+class PropertyProbe {
+    static property byte_value: Byte?
+    static property read_byte: Byte? { get }
+    static property ubyte_value: UByte?
+    static property read_ubyte: UByte? { get }
+    static property short_value: Short?
+    static property read_short: Short? { get }
+    static property ushort_value: UShort?
+    static property read_ushort: UShort? { get }
+    static property int_value: Int?
+    static property read_int: Int? { get }
+    static property uint_value: UInt?
+    static property read_uint: UInt? { get }
+    static property long_value: Long?
+    static property read_long: Long? { get }
+    static property ulong_value: ULong?
+    static property read_ulong: ULong? { get }
+    static property bool_value: Boolean?
+    static property read_bool: Boolean? { get }
+    static property float_value: Float?
+    static property read_float: Float? { get }
+    static property double_value: Double?
+    static property read_double: Double? { get }
+    static property text: String
+    static property read_text: String { get }
+    static property optional_text: String?
+    static property read_optional_text: String? { get }
+    static property data: Blob
+    static property read_data: Blob { get }
+    static property optional_data: Blob?
+    static property read_optional_data: Blob? { get }
+    static property fixed_zero: Int? { get }
+    static property fixed_uint: UInt? { get }
+    static property fixed_false: Boolean? { get }
+    static property fixed_float: Float? { get }
+    static property fixed_double: Double? { get }
+    static property fixed_text: String? { get }
+    static property native_null_blob: Blob? { get }
+    static property text_bytes: Int { get }
+    static property alias: Int? { @Kotlin("readAlias") get @Kotlin("writeAlias") set }
+}

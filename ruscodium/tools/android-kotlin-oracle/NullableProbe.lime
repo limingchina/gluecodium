@@ -1,0 +1,31 @@
+package probe
+class NullableProbe {
+    // Retains *optional* value semantics.
+    // @param[input] The optional value.
+    // @return The same value.
+    static fun byteValue(input: Byte?): Byte?
+    static fun ubyteValue(input: UByte?): UByte?
+    static fun shortValue(input: Short?): Short?
+    static fun ushortValue(input: UShort?): UShort?
+    static fun intValue(input: Int?): Int?
+    static fun uintValue(input: UInt?): UInt?
+    static fun longValue(input: Long?): Long?
+    static fun ulongValue(input: ULong?): ULong?
+    static fun boolValue(input: Boolean?): Boolean?
+    static fun floatValue(input: Float?): Float?
+    static fun doubleValue(input: Double?): Double?
+    static fun stringValue(input: String?): String?
+    static fun blobValue(input: Blob?): Blob?
+    static fun pick(): Int
+    static fun pick(input: Int): Int
+    static fun pick(input: Int?): Int?
+    static fun empty(): Long?
+    static fun pair(first: Int?, second: Double?): Double?
+    static fun present(): Int?
+    static fun nativeNullBlob(): Blob?
+    static fun observe(input: Int?, text: String?, bytes: Blob?): Void
+    static fun observed(): Int
+    static fun textBytes(input: String?): Int
+    static fun blobState(input: Blob?): Int
+    static fun ordered(data: String?, string: Int, bytes: Blob?, byte_array: Int): Int
+}

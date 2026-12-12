@@ -1,0 +1,45 @@
+package sample.inlinedocs
+
+// Use *emphasis*, _emphasis_, **strong**, __strong__, and `an identifier`.
+// {@Kotlin Kotlin **value**.}{@Cpp C++ **value**.}{@Java Java *value*.}
+class InlineDocs {
+    // Runs *an operation*.
+    // @param[value] Pass `max_value` and **keep** the **result**.
+    // @return The _selected_ value.
+    @Kotlin("evaluate")
+    static fun compute(@Kotlin("input_value") value: Int): Int
+
+    /*
+       Uses ` two spaces  `, `a*b`, and `null` on the same line.
+       Continue with *formatted* prose.
+    */
+    static fun decode(
+        /* {@Cpp `token` supplied by the caller.} */ input: Long
+    ): /* The *same* token. */ Long
+
+    // {@Swift Use `ignored_name`.}{@Dart **Dart** prose.}
+    static fun ignored_only(): Void
+
+    // @value A **mutable** value.
+    // @description Two *documented* accessors.
+    // @get Reads `count`.
+    // @set Updates `count`.
+    static property count: Int
+
+    // The **current** update flag.
+    static property ready: Boolean {
+        // Reads the `ready` flag.
+        get
+        // Changes the `ready` flag.
+        set
+    }
+
+    // An _unchanging_ value.
+    static property fixed: Boolean {
+        // Returns a **fixed** flag.
+        @Kotlin("read_fixed") get
+    }
+
+    // {@Cpp @Kotlin The `DEFAULT` constant.}
+    const default_count: Int = 7
+}
