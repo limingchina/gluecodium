@@ -1163,6 +1163,41 @@ copy semantics and overloads on the host and offline Robolectric. Link
 for Android API 24 on arm64-v8a and x86_64, check exports and retain
 the complete C++, template, Rust and Python regression checks.
 
+### A3g defaults, field constructors and immutable structs
+
+Start at `61a1aed53`. Sol 6.1 max planning identified the constructor
+predicates and missing ordered field metadata in the existing KotlinStruct
+and JNI StructConversion templates. Keep those templates unchanged. Fresh
+Gluecodium 14.3.0 probes show that an explicit field constructor takes
+arguments in its declared order and initializes omitted fields from defaults.
+Without explicit constructors Kotlin accepts the required fields in source
+order, as in A3f.
+
+Support finite numeric and Boolean literals, simple String literals and
+explicit null for nullable fields, including compatible builtin aliases.
+Bound literal spellings to values that render safely in C++ and Kotlin.
+Keep enum and constant references, complex expressions, non-null Blob
+defaults, escaped or interpolated strings and positional defaults deferred.
+Support public `field constructor(...)` declarations, including empty
+argument lists when every field has a default. Validate missing, repeated
+and unknown fields and check the effective JVM and C++ overloads.
+
+Support `@Immutable` on the same top-level structs. Emit Kotlin `val`
+fields and retain the C++ const fields. When no explicit constructor
+covers every field, generate the additional all-fields constructor that
+the default, non-strict upstream configuration provides. For an explicit
+all-fields constructor preserve its order in the JNI call to C++. Check
+immutable and mutable round trips through static functions. Defer custom
+native constructors, visibility and platform attributes beyond the
+existing supported Kotlin names.
+
+Use Terra 6.1 xhigh for implementation and Sol 6.1 xhigh for review.
+Compare complete fresh JVM output trees including naming and option changes.
+Exercise constructor overloads, omitted values and immutable fields with
+compiled Kotlin, host JNI and offline Robolectric. Check both Android
+API 24 links and exports, Java-free generation, failure atomicity, and
+the existing Rust, Python, template and C++ regression suites.
+
 ## Environment observations and limits
 
 The workspace activation script `/workspace/.android-env/activate` points at

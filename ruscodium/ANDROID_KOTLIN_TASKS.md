@@ -595,6 +595,22 @@ Keep later-stage items open until their broader acceptance gates pass.
 - [x] Finish independent review, release and regression checks, documentation,
   evidence and the update to stacked PR #15.
 
+## A3g defaults, field constructors and immutable structs
+
+- [ ] Commit scope and acceptance checks before implementation.
+- [ ] Validate supported literal defaults and render the Kotlin spellings.
+  Keep alias expansion and nullable fields consistent with the C++ model.
+- [ ] Resolve explicit field lists and omitted defaults. Reject missing,
+  repeated or unknown fields, erased overloads and invalid slot counts.
+- [ ] Generate mutable and immutable Kotlin constructors and field visibility.
+  Preserve explicit all-fields order during JNI conversion to C++.
+- [ ] Cover overloads, fields, default values and immutable native round trips
+  with JVM comparisons, host JNI, offline Robolectric and both Android links.
+- [ ] Check empty-PATH generation and rejected mixed inputs. Preserve both
+  output trees on failure.
+- [ ] Complete independent review, regression suites, documentation, evidence
+  and the stacked PR update.
+
 ## Deferred Android/Kotlin parity
 
 - [ ] Complete A2 with broader escaped identifiers, duplicate type disambiguation,
